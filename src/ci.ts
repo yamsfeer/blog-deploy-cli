@@ -1,6 +1,7 @@
 import { spawnSync } from 'child_process';
 import { CliError, EXIT } from './errors';
 import { step, warn } from './ui';
+import { runGit } from './deploy';
 
 function sleep(ms: number): void {
   spawnSync('sleep', [String(ms / 1000)]);
@@ -74,6 +75,9 @@ export function waitForDeploy(
     return { runId: null, httpStatus: null, timedOut: false };
   }
 
+  // gh run list --commit 需要完整 SHA，短 SHA 匹配不到
+  const fullCommit = runGit(deployPath, ['rev-parse', 'HEAD']);
+
   step('等待 GitHub Actions 构建');
   const deadline = Date.now() + timeoutMs;
   let timedOut = false;
@@ -84,7 +88,7 @@ export function waitForDeploy(
       timedOut = true;
       break;
     }
-    const run = findRun(deployPath, commit);
+    const run = findRun(deployPath, fullCommit);
     if (run) {
       runId = run.id;
       if (run.status === 'completed') {
