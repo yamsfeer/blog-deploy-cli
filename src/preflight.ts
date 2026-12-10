@@ -1,0 +1,166 @@
+import * as fs from 'fs';
+import * as path from 'path';
+import { ArticleEntry } from './types';
+import { Issue, issue } from './errors';
+import { localImageRefs, wikiImageRefs } from './util';
+import { isClean } from './deploy';
+
+/** 部署仓库的基本可用性检查（路径存在、是 git 仓库、工作区干净） */
+export function checkDeployRepo(deployPath: string): Issue[] {
+  const errors: Issue[] = [];
+  if (!fs.existsSync(deployPath)) {
+    errors.push(issue('E_DEPLOY_MISSING', `部署仓库路径不存在: ${deployPath}`));
+    return errors;
+  }
+  if (!fs.existsSync(path.join(deployPath, '.git'))) {
+    errors.push(issue('E_DEPLOY_NOT_GIT', `${deployPath} 不是 Git 仓库`));
+  }
+  return errors;
+}
+
+/** 发布某一批文章前的检查，不修改任何文件 */
+export function checkPublish(
+  sourceDir: string,
+  deployPath: string,
+  entries: ArticleEntry[],
+): { errors: Issue[]; warnings: Issue[] } {
+  const errors: Issue[] = [];
+  const warnings: Issue[] = [];
+
+  errors.push(...checkDeployRepo(deployPath));
+
+  // 部署仓库必须干净：放在这里检查，保证「预检不过就不改任何文件」
+  if (errors.length === 0 && !isClean(deployPath)) {
+    errors.push(
+      issue(
+        'E_DEPLOY_DIRTY',
+        `部署仓库有未提交的改动，先处理：cd ${deployPath} && git status`,
+      ),
+    );
+  }
+
+  const seenFileNames = new Map<string, string>();
+
+  for (const entry of entries) {
+    const fullPath = path.join(sourceDir, entry.relativePath);
+
+    if (!fs.existsSync(fullPath)) {
+      errors.push(issue('E_FILE_NOT_FOUND', `文件不存在: ${entry.relativePath}`, entry.relativePath));
+      continue;
+    }
+
+    if (entry.effectiveStatus === 'note' || entry.effectiveStatus === 'idea') {
+      errors.push(
+        issue(
+          'E_NOT_PUBLISHABLE',
+          `文章状态是 ${entry.effectiveStatus}，不是 draft。先执行 blog draft <文件> 再发布。`,
+          entry.relativePath,
+        ),
+      );
+      continue;
+    }
+
+    if (!entry.frontmatter.title) {
+      errors.push(issue('E_NO_TITLE', '缺少 title，站点上会用文件名当标题', entry.relativePath));
+    }
+
+    if (!entry.frontmatter.date) {
+      warnings.push(
+        issue('W_NO_DATE', '缺少 date，站点会按 1970-01-01 排序', entry.relativePath),
+      );
+    }
+
+    const content = fs.readFileSync(fullPath, 'utf-8');
+
+    const local = localImageRefs(content);
+    if (local.length > 0) {
+      errors.push(
+        issue(
+          'E_LOCAL_IMAGE',
+          `有 ${local.length} 处本地图片引用，发布后会 404：${local.slice(0, 3).join(', ')}${
+            local.length > 3 ? ' …' : ''
+          }（当前版本还不支持搬运图片）`,
+          entry.relativePath,
+        ),
+      );
+    }
+
+    const wiki = wikiImageRefs(content);
+    if (wiki.length > 0) {
+      errors.push(
+        issue(
+          'E_WIKILINK_IMAGE',
+          `有 ${wiki.length} 处 Obsidian 双链图片 ![[...]]，构建脚本无法渲染（当前版本不支持）`,
+          entry.relativePath,
+        ),
+      );
+    }
+
+    const dup = seenFileNames.get(entry.fileName);
+    if (dup) {
+      errors.push(
+        issue(
+          'E_BATCH_DUPLICATE',
+          `同一批次里有两篇文章文件名相同（${entry.fileName}），会互相覆盖：${dup} 与 ${entry.relativePath}`,
+          entry.relativePath,
+        ),
+      );
+    } else {
+      seenFileNames.set(entry.fileName, entry.relativePath);
+    }
+
+    // 新文章（草稿）与部署仓库里已有文件同名 → 极可能是另一篇文章
+    const deployed = path.join(deployPath, 'posts', entry.fileName);
+    if (entry.effectiveStatus !== 'published' && fs.existsSync(deployed)) {
+      errors.push(
+        issue(
+          'E_NAME_COLLISION',
+          `blog-repo/posts/ 里已有同名文件 ${entry.fileName}，发布后会覆盖它。请改名。`,
+          entry.relativePath,
+        ),
+      );
+    }
+  }
+
+  return { errors, warnings };
+}
+
+/** 下架前的检查，不修改任何文件 */
+export function checkUnpublish(
+  sourceDir: string,
+  deployPath: string,
+  entries: ArticleEntry[],
+): { errors: Issue[]; warnings: Issue[] } {
+  const errors: Issue[] = [];
+  const warnings: Issue[] = [];
+
+  errors.push(...checkDeployRepo(deployPath));
+
+  for (const entry of entries) {
+    const fullPath = path.join(sourceDir, entry.relativePath);
+    if (!fs.existsSync(fullPath)) {
+      errors.push(issue('E_FILE_NOT_FOUND', `文件不存在: ${entry.relativePath}`, entry.relativePath));
+      continue;
+    }
+    if (entry.effectiveStatus !== 'published') {
+      errors.push(
+        issue(
+          'E_NOT_PUBLISHED',
+          `文章状态是 ${entry.effectiveStatus}，只有 published 的文章才能下架`,
+          entry.relativePath,
+        ),
+      );
+    }
+    if (!fs.existsSync(path.join(deployPath, 'posts', entry.fileName))) {
+      warnings.push(
+        issue(
+          'W_NOT_IN_DEPLOY',
+          `部署仓库里没有 ${entry.fileName}，将只把本地状态改回 draft`,
+          entry.relativePath,
+        ),
+      );
+    }
+  }
+
+  return { errors, warnings };
+}

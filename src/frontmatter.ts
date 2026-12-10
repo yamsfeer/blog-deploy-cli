@@ -1,4 +1,6 @@
 import * as fs from 'fs';
+import * as path from 'path';
+import * as crypto from 'crypto';
 import matter from 'gray-matter';
 import { ArticleStatus, Frontmatter } from './types';
 
@@ -25,16 +27,42 @@ export function readArticle(
 }
 
 /**
+ * 计算文件正文的 SHA256（排除 frontmatter），用于判断内容是否变化
+ */
+export function computeBodyHash(filePath: string): string {
+  const { body } = readArticle(filePath);
+  return crypto.createHash('sha256').update(body).digest('hex');
+}
+
+/** 本地时区的 ISO 时间（带 +08:00 这样的偏移），保留可读性 */
+function isoWithOffset(d: Date): string {
+  const p = (n: number) => String(Math.abs(n)).padStart(2, '0');
+  const offset = -d.getTimezoneOffset();
+  const sign = offset >= 0 ? '+' : '-';
+  return (
+    `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}` +
+    `T${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}` +
+    `${sign}${p(Math.floor(Math.abs(offset) / 60))}:${p(Math.abs(offset) % 60)}`
+  );
+}
+
+/**
  * 将 frontmatter 值序列化为安全的 YAML 字符串
  * 处理 gray-matter 解析出的 Date 对象等特殊情况
  */
 function serializeValue(value: any): string {
   if (value instanceof Date) {
-    // 格式化为 YYYY-MM-DD
-    const y = value.getFullYear();
-    const m = String(value.getMonth() + 1).padStart(2, '0');
-    const d = String(value.getDate()).padStart(2, '0');
-    return `${y}-${m}-${d}`;
+    const y = value.getUTCFullYear();
+    const m = String(value.getUTCMonth() + 1).padStart(2, '0');
+    const d = String(value.getUTCDate()).padStart(2, '0');
+    // 只有日期（YAML 的 date 会被解析成 UTC 零点）→ 输出 YYYY-MM-DD；
+    // 带时间的（如 published_at）→ 输出完整 ISO，避免丢掉时间
+    const midnight =
+      value.getUTCHours() === 0 &&
+      value.getUTCMinutes() === 0 &&
+      value.getUTCSeconds() === 0 &&
+      value.getUTCMilliseconds() === 0;
+    return midnight ? `${y}-${m}-${d}` : isoWithOffset(value);
   }
   if (typeof value === 'object') {
     return JSON.stringify(value);
@@ -48,14 +76,12 @@ function serializeValue(value: any): string {
 function serializeFrontmatter(fm: Frontmatter): string {
   const lines: string[] = ['---'];
 
-  // 保持合理的字段顺序
   const orderedKeys = ['title', 'date', 'status', 'published_at', 'updated_at'];
   const remainingKeys = Object.keys(fm).filter((k) => !orderedKeys.includes(k));
 
   for (const key of orderedKeys) {
     if (fm[key] !== undefined && fm[key] !== null) {
-      const value = fm[key];
-      lines.push(`${key}: ${serializeValue(value)}`);
+      lines.push(`${key}: ${serializeValue(fm[key])}`);
     }
   }
 
@@ -71,27 +97,23 @@ function serializeFrontmatter(fm: Frontmatter): string {
 
 /**
  * 将 frontmatter 和正文写回文件
- * 如果文件已有 frontmatter 则替换，否则在开头插入
  */
 export function writeFrontmatter(filePath: string, fm: Frontmatter, body: string): void {
   const yamlBlock = serializeFrontmatter(fm);
-  // 确保 body 前后没有多余的换行
   const trimmedBody = body.replace(/^\n+/, '').replace(/\n+$/, '');
-  const newContent = yamlBlock + '\n' + trimmedBody + '\n';
-  fs.writeFileSync(filePath, newContent);
+  fs.writeFileSync(filePath, yamlBlock + '\n' + trimmedBody + '\n');
 }
 
 /**
  * 部分更新文件的 frontmatter
  * - 文件无 frontmatter 时自动创建
- * - 传入字段会被合并进现有 frontmatter（传入 undefined 表示删除该字段）
+ * - 传入 undefined 表示删除该字段
  */
 export function updateFrontmatter(filePath: string, update: Partial<Frontmatter>): void {
-  const exists = fs.existsSync(filePath);
   let fm: Frontmatter = {};
   let body = '';
 
-  if (exists) {
+  if (fs.existsSync(filePath)) {
     const content = fs.readFileSync(filePath, 'utf-8');
     if (content.trim().startsWith('---')) {
       const parsed = parseFrontmatter(content);
@@ -102,7 +124,6 @@ export function updateFrontmatter(filePath: string, update: Partial<Frontmatter>
     }
   }
 
-  // 合并更新
   for (const key of Object.keys(update)) {
     const value = (update as any)[key];
     if (value === undefined) {
@@ -122,6 +143,10 @@ export function resolveEffectiveStatus(fm: Frontmatter): ArticleStatus {
   if (fm.status === 'idea') return 'idea';
   if (fm.status === 'draft') return 'draft';
   if (fm.status === 'published') return 'published';
-  // 没有 status 字段 → note（未分类）
   return 'note';
+}
+
+/** 文件是否存在 */
+export function fileExists(...p: string[]): boolean {
+  return fs.existsSync(path.join(...p));
 }

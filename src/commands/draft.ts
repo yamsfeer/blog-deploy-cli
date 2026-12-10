@@ -1,74 +1,58 @@
 import { Command } from 'commander';
 import * as fs from 'fs';
-import path from 'path';
+import * as path from 'path';
 import dayjs from 'dayjs';
 import { resolveConfig } from '../config';
 import { scanSourceDir } from '../scanner';
+import { matchByFiles } from '../select';
 import { updateFrontmatter, readArticle } from '../frontmatter';
-import { selectArticles } from '../selector';
-import { printSuccess, printError } from '../renderer';
-import { ArticleEntry } from '../types';
+import { entryJson } from '../format';
+import { CliError, EXIT } from '../errors';
+import { emit, setJsonMode, text } from '../ui';
+import { run } from '../run';
 
 export const draftCommand = new Command('draft')
-  .summary('将文章标记为草稿，纳入发布候选列表')
+  .summary('把文章标记为草稿（纳入发布候选）')
   .description(
-    '将一篇或多篇 Markdown 文章的状态设置为 draft（草稿）。\n' +
-    '  不指定文件时进入交互模式，可多选要标记的文章。\n' +
-    '  如果文章没有 title，会自动从文件名推断；如果没有 date，会使用文件修改时间。',
+    '把指定文章的状态改为 draft。缺 title 时用文件名补，缺 date 时用文件修改时间补。\n' +
+      '  必须显式给出文件。',
   )
-  .argument(
-    '[files...]',
-    '要标记的文章路径（空格分隔）。不提供则进入交互模式。',
-  )
-  .addHelpText(
-    'after',
-    '\n示例:\n' +
-    '  $ blog draft                     进入交互模式，多选要标记为草稿的文章\n' +
-    '  $ blog draft posts/hello.md      将单篇文章标记为草稿\n' +
-    '  $ blog draft tech/docker.md life/travel.md  一次标记多篇\n' +
-    '\n说明:\n' +
-    '  标记为 draft 后，文章会出现在 blog list 和 blog publish 的发布列表中。\n' +
-    '  note（未分类）和 idea（想法）状态的文章都可以标记为草稿。\n' +
-    '  已是 draft 或 published 的文章不可选。',
-  )
+  .argument('[files...]', '相对 vault 的 markdown 路径')
+  .option('-j, --json', '输出 JSON')
   .action(async (files: string[], options, command: Command) => {
-    const globals = command.parent?.opts() || {};
-    const { sourceDir } = resolveConfig(globals);
+    await run('draft', () => {
+      const globals = command.parent?.opts() || {};
+      setJsonMode(Boolean(options.json || globals.json));
 
-    let selectedEntries: ArticleEntry[];
-
-    if (files.length > 0) {
-      // 直接指定文件路径
-      const fileSet = new Set(files.map((f) => path.normalize(f)));
-      const allEntries = scanSourceDir(sourceDir);
-      selectedEntries = allEntries.filter((e) => fileSet.has(e.relativePath));
-    } else {
-      // 交互式多选
-      const allEntries = scanSourceDir(sourceDir);
-      selectedEntries = await selectArticles(allEntries, 'draft');
-    }
-
-    if (selectedEntries.length === 0) {
-      return;
-    }
-
-    for (const entry of selectedEntries) {
-      const filePath = path.join(sourceDir, entry.relativePath);
-      const { fm } = readArticle(filePath);
-
-      const updates: Record<string, any> = { status: 'draft' };
-
-      if (!fm.title) {
-        const name = path.basename(entry.fileName, '.md');
-        updates.title = name;
+      if (files.length === 0) {
+        throw new CliError('E_USAGE', '请指定文件。本工具没有交互式选择器。', EXIT.USAGE);
       }
 
-      if (!fm.date) {
-        const stat = fs.statSync(filePath);
-        updates.date = dayjs(stat.mtime).format('YYYY-MM-DD');
+      const { sourceDir, siteUrl } = resolveConfig(globals);
+      const entries = scanSourceDir(sourceDir);
+      const { matched, missing } = matchByFiles(entries, files, sourceDir);
+      if (missing.length > 0) {
+        throw new CliError('E_FILE_NOT_FOUND', `找不到文件：${missing.join(', ')}`, EXIT.USAGE);
       }
 
-      updateFrontmatter(filePath, updates);
-      printSuccess(`已标记为草稿: ${entry.relativePath}`);
-    }
+      for (const entry of matched) {
+        const filePath = path.join(sourceDir, entry.relativePath);
+        const { fm } = readArticle(filePath);
+        const updates: Record<string, any> = { status: 'draft' };
+
+        if (!fm.title) updates.title = path.basename(entry.fileName, '.md');
+        if (!fm.date) updates.date = dayjs(fs.statSync(filePath).mtime).format('YYYY-MM-DD');
+
+        updateFrontmatter(filePath, updates);
+        entry.effectiveStatus = 'draft';
+        entry.frontmatter = { ...fm, status: 'draft' };
+      }
+
+      emit({
+        ok: true,
+        command: 'draft',
+        articles: matched.map((e) => entryJson(e, siteUrl)),
+      });
+      for (const e of matched) text(`已标记为草稿：${e.relativePath}`);
+    });
   });

@@ -2,45 +2,87 @@ import { Command } from 'commander';
 import { resolveConfig } from '../config';
 import { scanSourceDir } from '../scanner';
 import { markModifiedEntries } from '../diff';
-import { printList, ListMode } from '../renderer';
+import { countEntries, entryJson } from '../format';
+import { emit, setJsonMode, text } from '../ui';
+import { run } from '../run';
+import { ArticleEntry } from '../types';
+
+export type ListMode = 'compact' | 'all' | 'draft' | 'published' | 'modified' | 'idea';
+
+function filterEntries(entries: ArticleEntry[], mode: ListMode): ArticleEntry[] {
+  switch (mode) {
+    case 'compact':
+      return entries.filter((e) => e.effectiveStatus === 'draft' || e.isModified);
+    case 'draft':
+      return entries.filter((e) => e.effectiveStatus === 'draft');
+    case 'published':
+      return entries.filter((e) => e.effectiveStatus === 'published' && !e.isModified);
+    case 'modified':
+      return entries.filter((e) => e.isModified);
+    case 'idea':
+      return entries.filter((e) => e.effectiveStatus === 'idea');
+    default:
+      return entries;
+  }
+}
 
 export const listCommand = new Command('list')
-  .summary('列出文章发布状态')
+  .summary('列出文章状态（支持 --json）')
   .description(
-    '扫描当前目录下所有 Markdown 文件，按发布状态分类展示。\n' +
-    '  默认只显示草稿（draft）和已修改（published + 内容有变化）的文章。\n' +
-    '  使用各选项可以切换不同的过滤视图。',
+    '扫描 vault，按发布状态列出文章。\n' +
+      '  默认只显示「草稿」和「已修改」（可以发布的候选）。\n' +
+      '  --json 输出机器可读结果，stdout 只含一个 JSON 对象。',
   )
-  .option('-a, --all', '显示所有文章，含 note（未分类）、idea、published')
-  .option('--draft', '只显示状态为 draft（草稿）的文章')
-  .option('--published', '只显示状态为 published（已发布）的文章')
-  .option('--modified', '只显示已发布但内容有修改的文章')
-  .option('--idea', '只显示状态为 idea（想法）的文章')
-  .addHelpText(
-    'after',
-    '\n示例:\n' +
-    '  $ blog list             默认：显示草稿和已修改的文章\n' +
-    '  $ blog list --all       显示所有文章及其状态\n' +
-    '  $ blog list --draft     只看草稿\n' +
-    '  $ blog list --published 只看已发布的文章\n' +
-    '  $ blog list --modified  只看需要重新发布的文章\n' +
-    '  $ blog list --idea      只看标记为想法的文章\n' +
-    '\n默认情况下 "blog" 不带参数等同于 "blog list"。',
-  )
-  .action((options, command: Command) => {
-    const globals = command.parent?.opts() || {};
-    const { sourceDir, deployPath } = resolveConfig(globals);
+  .option('-a, --all', '显示所有文章')
+  .option('--draft', '只看草稿')
+  .option('--published', '只看已发布的文章')
+  .option('--modified', '只看已发布但内容有修改的文章')
+  .option('--idea', '只看想法')
+  .option('-j, --json', '输出 JSON')
+  .action(async (options, command: Command) => {
+    await run('list', () => {
+      const globals = command.parent?.opts() || {};
+      setJsonMode(Boolean(options.json || globals.json));
 
-    const entries = scanSourceDir(sourceDir);
-    markModifiedEntries(entries, sourceDir, deployPath);
+      const { sourceDir, deployPath, siteUrl } = resolveConfig(globals);
+      const entries = scanSourceDir(sourceDir);
+      markModifiedEntries(entries, sourceDir, deployPath);
 
-    // 确定显示模式
-    let mode: ListMode = 'compact';
-    if (options.all) mode = 'all';
-    else if (options.draft) mode = 'draft';
-    else if (options.published) mode = 'published';
-    else if (options.modified) mode = 'modified';
-    else if (options.idea) mode = 'idea';
+      let mode: ListMode = 'compact';
+      if (options.all) mode = 'all';
+      else if (options.draft) mode = 'draft';
+      else if (options.published) mode = 'published';
+      else if (options.modified) mode = 'modified';
+      else if (options.idea) mode = 'idea';
 
-    printList(entries, mode);
+      const filtered = filterEntries(entries, mode).sort((a, b) =>
+        a.relativePath.localeCompare(b.relativePath),
+      );
+
+      emit({
+        ok: true,
+        command: 'list',
+        source: sourceDir,
+        deploy: deployPath,
+        counts: countEntries(entries),
+        articles: filtered.map((e) => entryJson(e, siteUrl)),
+      });
+
+      if (filtered.length === 0) {
+        text('没有匹配的文章。');
+      } else {
+        text();
+        for (const e of filtered) {
+          const status = e.isModified ? '已修改' : e.effectiveStatus;
+          const title = (e.frontmatter.title || e.slug).slice(0, 40);
+          text(`[${status}] ${title}  ${e.relativePath}`);
+        }
+        text();
+      }
+
+      const c = countEntries(entries);
+      text(
+        `已发布 ${c.published} | 已修改 ${c.modified} | 草稿 ${c.draft} | 想法 ${c.idea} | 未分类 ${c.note}`,
+      );
+    });
   });

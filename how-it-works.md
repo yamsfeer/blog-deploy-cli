@@ -1,152 +1,87 @@
 # How It Works
 
-`@yams/blog-deploy` 是一个 CLI 工具，命令名 `blog`。它的核心职责是：**从你本地的笔记仓库中挑选 Markdown 文章，搬运到一个独立的 GitHub Pages 部署仓库，由 GitHub Actions 自动构建并部署上线。**
+`@yams/blog-deploy-cli` 的职责只有一件：从 vault 里挑文章、改写它们的 frontmatter、复制到部署仓库、推送。构建和托管由部署仓库 + GitHub Actions + Pages 完成。
 
-这是一个"关注点分离"的设计 —— CLI 只负责"挑选和搬运文章"，部署仓库独立负责"构建和展示"。
+## 为什么是「面向 AI」的设计
 
----
+最初的版本是给人用的：终端里用方向键 + 空格挑文章，带进度条和彩色表格。现在调用方主要是 agent，于是做了几个方向性调整：
 
-## 发布文章时发生了什么？
+| 问题 | 现在 |
+|---|---|
+| 交互式选择器会卡住 agent | 删除选择器，必须显式给文件或 `--all` |
+| 只能人眼看输出 | `--json` 输出结构化结果，stdout 只放结果 |
+| 失败只打印一行字 | 稳定错误码 + 约定退出码 |
+| 出错时已改了一半文件 | 预检全部前置，失败不落盘 |
+| 发布后 vault 永远是 dirty | 默认自动提交并推送 vault（只含本次文件），可用 `--no-vault-commit` 关闭 |
+| 重发会重置首次发布时间 | `published_at` 只在首次写入 |
+| 只能从 vault 根目录执行 | 向上查找 `.blogrc`；文件参数先按当前目录、再按 vault 根解析 |
+| 出错后状态不明 | deploy 失败回滚 frontmatter；push 失败保留提交并明确报告 |
 
-执行 `blog publish` 后，分 6 个阶段：
+## 模块
 
-### 阶段 1：扫描源目录
+| 文件 | 职责 |
+|---|---|
+| `src/index.ts` | 命令注册、全局选项（`--source` / `--deploy` / `--json`） |
+| `src/config.ts` | 查找 `.blogrc`、解析配置、`deployPath` 校验 |
+| `src/scanner.ts` | 递归扫描 `.md`，跳过隐藏目录和 `node_modules` |
+| `src/frontmatter.ts` | 解析/序列化 frontmatter，正文哈希 |
+| `src/diff.ts` | 用正文 SHA256 判断已发布文章是否被改过 |
+| `src/preflight.ts` | 发布/下架前的全部检查（只读） |
+| `src/select.ts` | 把命令行文件参数匹配到扫描结果（cwd 优先，vault 根兜底） |
+| `src/deploy.ts` | 部署仓库的 git 操作、模板同步、复制/删除文章 |
+| `src/vault.ts` | 只提交并推送本次涉及的 vault 文件 |
+| `src/ci.ts` | `--wait`：等 Actions 完成并验证线上 URL |
+| `src/run.ts` | 统一错误处理：JSON + stderr + 退出码 |
+| `src/ui.ts` | stdout/stderr 分离，`--json` 时静默人类输出 |
+| `src/format.ts` | JSON 序列化（日期归一化、URL 拼接） |
+| `src/errors.ts` | `CliError`、错误码、退出码常量 |
+| `src/util.ts` | 图片引用提取、代码块剥离 |
 
-`scanner.ts` 递归读取当前目录所有 `.md` 文件，解析每篇文章的 YAML frontmatter（状态、标题、日期等）。
-
-### 阶段 2：对比修改
-
-`diff.ts` 对已标记为 `published` 的文章做 SHA256 哈希对比（只计算正文，排除 frontmatter），判断源文件和部署仓库中的版本是否一致，标记 `isModified` 状态。
-
-### 阶段 3：选择文章
-
-`selector.ts` 通过 `file-tree.ts` 提供交互式文件树选择器，用真实的文件系统树结构展示可发布的文章（draft + 已修改的 published 文章）：
-
-- 文件夹支持折叠/展开（←→ 方向键）
-- 文件夹有三态 checkbox：☐ 空 / ◐ 部分 / ☑ 全选
-- Space 在文件夹上切换全选/全不选，在文件上切换单个选择
-- Enter 确认，q 退出
-- 支持 viewport 滚动，处理大量文件时不超出终端
-
-### 阶段 4：更新 frontmatter
-
-`frontmatter.ts` 写入每篇选中文章的元数据：
-
-```yaml
-status: published          # 标记为已发布
-published_at: "2026-05-25" # 首次发布时间
-updated_at: "2026-05-25"   # 最后更新时间
-```
-
-### 阶段 5：部署到 Git 仓库
-
-`deploy.ts` 执行 Git 操作：
-
-1. 验证部署路径存在且是 Git 仓库
-2. 检查工作区是否干净（无未提交变更）
-3. `git pull origin main` 拉取最新代码
-4. **同步模板** — 将 CLI 内置的最新 `build.js`、HTML 模板、CSS、CI workflow 复制到部署仓库
-5. **复制文件**到 `<deployPath>/posts/` — 扁平化存储，不保留原始目录结构
-6. `git add` → `git commit` → `git push origin main`
-
-### 阶段 6：GitHub Actions 自动构建
-
-推送后，`.github/workflows/deploy.yml` 自动触发，调用 `build.js` 构建脚本：
-
-- 用 **gray-matter** 解析 `posts/` 目录下的 Markdown 文件
-- 用 **marked** 把 Markdown 转为 HTML
-- 按日期倒序排列所有文章
-- 生成三类页面（填入 HTML 模板的 `{{{变量}}}` 占位符）：
-  - **文章详情页** — `_site/<slug>.html`
-  - **文章列表页** — `_site/articles.html`（含搜索功能）
-  - **首页** — `_site/index.html`（显示最近 5 篇）
-- 复制静态资源（CSS、about.html）
-- 上传 `_site/` 到 GitHub Pages
-
----
-
-## Template 文件夹的作用
-
-`template/` 目录是**部署仓库的初始模板**，供 `blog init` 创建新仓库时复制。同时，每次 `blog publish` / `blog unpublish` 时会自动将最新的 `build.js`、HTML 模板、CSS 和 CI workflow 同步到部署仓库，确保构建基础设施始终保持最新。
-
-| 文件/目录 | 作用 |
-|----------|------|
-| `template/package.json` | 构建依赖（`gray-matter` + `marked`） |
-| `template/build.js` | 静态站点构建脚本，把 Markdown 转 HTML |
-| `template/posts/.gitkeep` | 空占位文件，确保 `posts/` 目录存在 |
-| `template/template/index.html` | 首页模板，`{{{recent_articles}}}` 占位 |
-| `template/template/post.html` | 文章详情模板，`{{{title}}}` `{{{content}}}` `{{{toc_links}}}` 占位 |
-| `template/template/articles.html` | 文章列表模板，`{{{article_list}}}` 占位 |
-| `template/template/about.html` | 关于页（纯静态） |
-| `template/template/css/style.css` | 完整的 CSS 设计系统（暖色羊皮纸配色，630 行） |
-| `template/.github/workflows/deploy.yml` | GitHub Actions 部署流水线 |
-
-**关键设计点**：Template 文件在每次发布时自动同步，你修改 CLI 仓库的模板后下次发布即可生效。如需自定义模板样式，建议在部署仓库中创建备份后再修改。
-
----
-
-## 整体架构
+## `blog publish` 的完整流程
 
 ```
-你的笔记仓库                   部署仓库                      线上博客
-┌──────────────┐  blog publish   ┌────────────────┐  GitHub Actions   ┌──────────┐
-│ tech/docker.md │ ───复制───→ │ posts/docker.md │ ───build.js──→ │ _site/   │
-│ life/travel.md  │             │ posts/travel.md │                  │ Pages    │
-│ idea/xxx.md     │             │ template/       │                  └──────────┘
-└──────────────┘             │ .github/       │
-                                   └────────────────┘
+1. 解析配置（.blogrc / --source / --deploy）
+2. 扫描 vault，标记「已发布但内容变了」
+3. 选文章：文件参数，或 --all（draft + 已修改）
+4. 预检 checkPublish()：
+     文件存在 / 状态可发布 / 有 title / 有 date（警告）
+     / 无本地图片 / 无 [[双链图片]] / 批次内不重名
+     / 新文章不与部署仓库已有文件重名 / 部署仓库干净
+   → 有问题：输出 issues，退出码 2，不写任何文件
+5. --dry-run 到此为止，输出计划
+6. 备份原文件内容 → 改 frontmatter（status / published_at / updated_at）
+7. 部署：检查干净 → pull → 同步模板 → 复制 md → commit → push
+   → 失败：还原备份，退出码 3 或 4
+8. 提交并推送 vault（只 add 本次文件），失败时保留提交并报告
+9. --wait：轮询 gh run、再 curl 文章 URL
+10. 输出结果（JSON 或人类摘要）
 ```
 
-CLI 只管"搬运 .md 文件"，部署仓库管"怎么展示它们"。模板引擎很简单，就是用 `String.replaceAll()` 替换 `{{{变量名}}}` 占位符，没有引入重型模板库。
+## 模板同步规则
 
----
+每次发布/下架都会把 CLI 自带的模板覆盖到部署仓库：
 
-## 文章状态系统
+- 覆盖：`build.js`、`package.json`、`template/index.html`、`template/post.html`、`template/articles.html`、`template/css/`、`.github/workflows/deploy.yml`
+- 跳过（用户内容）：`site.json`、`about.md`、`template/about.html`
+- 清理：旧版本遗留在部署仓库根目录的 `*.html` 和 `css/`
 
-| 状态 | frontmatter 条件 | 语义 | 发布列表中可见 |
-|------|-----------------|------|:---:|
-| `note` (未分类) | 无 frontmatter 或缺少 `status` | 普通笔记，从未被归类 | 否 |
-| `idea` (想法) | `status: idea` | 明确标记为临时想法 | 否 |
-| `draft` (草稿) | `status: draft` | 已写好，准备发布 | **是** |
-| `published` (已发布) | `status: published` | 已经发布到线上 | 否（除非内容有修改）|
+所以改样式要改本仓库的 `template/`，在部署仓库里手改会在下次发布时被覆盖。
 
-**状态转换流程**：
+## 部署仓库的构建（build.js）
 
-```
-note ──→ draft ──→ published ──→ [编辑后标记为已修改] ──→ published
-                  ↑                    ↑
-                  │                    │
-            blog draft           blog publish
-            blog unpublish ──────┘
-```
+- `gray-matter` 解析 `posts/*.md` 的 frontmatter
+- `marked` 把正文转 HTML
+- 按 `date` 倒序生成 `_site/<slug>.html`、`_site/articles.html`、`_site/index.html`
+- 从 `about.md` 渲染 `about.html`
+- 复制 `template/css/` 到 `_site/css/`
+- Actions 上传 `_site/` 到 Pages
 
----
+## 错误处理约定
 
-## CLI 命令一览
+`run.ts` 把 `CliError` 转成：
 
-| 命令 | 作用 |
-|------|------|
-| `blog init --deploy <path>` | 初始化配置，指定部署仓库路径 |
-| `blog list` | 列出文章，默认显示 draft + 已修改 |
-| `blog list --all` | 显示全部文章 |
-| `blog draft <files>` | 标记文章为草稿 |
-| `blog idea <files>` | 标记文章为想法 |
-| `blog publish` | 交互式多选发布 |
-| `blog publish --all` | 一键发布所有 draft + 已修改 |
-| `blog publish --last` | 快速发布最近修改的一篇 draft |
-| `blog unpublish` | 下架文章（恢复为 draft） |
+- `--json`：`{ ok:false, command, error:{code,message}, issues:[...] }` 写到 stdout
+- 任何模式：一行人类摘要 + 每条 issue 写到 stderr
+- 退出码取 `CliError.exitCode`（1/2/3/4）
 
----
-
-## 核心模块职责
-
-| 模块 | 文件 | 核心职责 |
-|------|------|---------|
-| **index** | `src/index.ts` | CLI 入口，用 commander 注册所有子命令 |
-| **config** | `src/config.ts` | 读写 `.blogrc` 配置文件 |
-| **scanner** | `src/scanner.ts` | 递归扫描源目录 `.md` 文件 |
-| **frontmatter** | `src/frontmatter.ts` | YAML frontmatter 解析/序列化/更新 |
-| **deploy** | `src/deploy.ts` | 部署仓库 Git 操作（验证、pull、复制、commit、push） |
-| **diff** | `src/diff.ts` | 正文 SHA256 哈希对比 |
-| **selector** | `src/selector.ts` + `src/file-tree.ts` | 交互式文件树选择器（支持文件夹展开/折叠、三态 checkbox） |
-| **renderer** | `src/renderer.ts` | 终端彩色表格输出 |
+除 `CliError` 外的异常按 `E_UNKNOWN` 处理，退出码 1。

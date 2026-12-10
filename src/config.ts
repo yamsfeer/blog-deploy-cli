@@ -1,79 +1,76 @@
 import * as fs from 'fs';
 import * as path from 'path';
-import { BlogConfig } from './types';
+import { BlogConfig, ResolvedConfig } from './types';
+import { CliError, EXIT } from './errors';
 
 const CONFIG_FILE = '.blogrc';
 
-export function loadConfig(sourceDir?: string): BlogConfig | null {
-  const dir = sourceDir || process.cwd();
-  const configPath = path.join(dir, CONFIG_FILE);
+/**
+ * 从 start 目录开始向上查找 .blogrc，返回包含它的目录。
+ * 这样即使 AI 在 vault 的子目录里执行命令，也能找到配置。
+ */
+export function findConfigDir(start: string): string | null {
+  let dir = path.resolve(start);
+  for (;;) {
+    if (fs.existsSync(path.join(dir, CONFIG_FILE))) return dir;
+    const parent = path.dirname(dir);
+    if (parent === dir) return null;
+    dir = parent;
+  }
+}
+
+export function loadConfig(dir: string): BlogConfig | null {
   try {
-    const raw = fs.readFileSync(configPath, 'utf-8');
-    return JSON.parse(raw) as BlogConfig;
+    return JSON.parse(fs.readFileSync(path.join(dir, CONFIG_FILE), 'utf-8')) as BlogConfig;
   } catch {
     return null;
   }
 }
 
-export function saveConfig(config: BlogConfig, sourceDir?: string): void {
-  const dir = sourceDir || process.cwd();
-  const configPath = path.join(dir, CONFIG_FILE);
-  fs.writeFileSync(configPath, JSON.stringify(config, null, 2) + '\n');
-}
-
-export function getConfigOrExit(sourceDir?: string): BlogConfig {
-  const config = loadConfig(sourceDir);
-  if (!config) {
-    console.error('错误：当前目录没有 .blogrc 配置文件。');
-    console.error('请先执行 blog init --deploy <部署仓库路径>');
-    process.exit(1);
-  }
-  return config;
-}
-
-// ─── 新的灵活配置解析 ────────────────────────────────────────────────
-
-export interface ResolvedConfig {
-  /** 源目录（始终有值，默认为 process.cwd()） */
-  sourceDir: string;
-  /** 部署仓库路径（可能为 null，需调用方按需校验） */
-  deployPath: string | null;
+export function saveConfig(config: BlogConfig, dir: string): void {
+  fs.writeFileSync(
+    path.join(dir, CONFIG_FILE),
+    JSON.stringify(config, null, 2) + '\n',
+  );
 }
 
 /**
- * 解析配置：CLI 参数优先，其次 .blogrc，最后默认值。
- * deployPath 可能为 null（用户未通过任何方式指定）。
+ * 解析配置：命令行参数优先，其次 .blogrc，最后默认值。
+ * 返回的路径一律是绝对路径。
  */
 export function resolveConfig(cliOpts: {
   source?: string;
   deploy?: string;
 }): ResolvedConfig {
+  const configDir = findConfigDir(process.cwd());
   const sourceDir = cliOpts.source
     ? path.resolve(cliOpts.source)
-    : process.cwd();
+    : configDir || process.cwd();
+
+  const config = configDir ? loadConfig(configDir) : null;
 
   let deployPath: string | null = null;
   if (cliOpts.deploy) {
     deployPath = path.resolve(cliOpts.deploy);
-  } else {
-    const config = loadConfig();
-    if (config?.deployPath) deployPath = config.deployPath;
+  } else if (config?.deployPath) {
+    deployPath = path.resolve(sourceDir, config.deployPath);
   }
 
-  return { sourceDir, deployPath };
+  return {
+    sourceDir,
+    deployPath,
+    siteUrl: config?.siteUrl ?? null,
+  };
 }
 
-/**
- * 确保 deployPath 非空，否则打印错误并退出。
- * 用于 publish / unpublish 等必须指定部署仓库的命令。
- */
+/** 需要部署仓库的命令必须先拿到 deployPath，否则按用法错误退出 */
 export function requireDeployPath(deployPath: string | null): string {
   if (!deployPath) {
-    console.error('错误：未指定部署仓库路径。');
-    console.error('可以通过以下方式指定：');
-    console.error('  1. blog init --deploy <path>     创建 .blogrc 配置文件');
-    console.error('  2. --deploy <path>               在命令行直接指定');
-    process.exit(1);
+    throw new CliError(
+      'E_CONFIG_NO_DEPLOY',
+      '未指定部署仓库路径。用 --deploy <path> 指定，或在 vault 根目录执行 blog init --deploy <path>。',
+      EXIT.USAGE,
+    );
   }
   return deployPath;
 }

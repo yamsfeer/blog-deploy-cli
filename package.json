@@ -1,12 +1,13 @@
 {
-  "name": "@yams/blog-deploy",
-  "version": "0.1.0",
-  "description": "CLI tool to manage markdown blog posts publishing to GitHub Pages",
+  "name": "@yams/blog-deploy-cli",
+  "version": "0.2.0",
+  "description": "AI-first CLI to publish Obsidian markdown notes to a GitHub Pages blog",
   "keywords": [
     "blog",
     "markdown",
     "github-pages",
-    "cli"
+    "cli",
+    "ai"
   ],
   "license": "MIT",
   "main": "bin/index.js",
@@ -20,10 +21,9 @@
   "scripts": {
     "build": "tsc",
     "dev": "tsx src/index.ts",
-    "start": "node bin/blog.js"
+    "start": "node bin/index.js"
   },
   "dependencies": {
-    "@inquirer/prompts": "^5.0.0",
     "chalk": "^4.1.2",
     "commander": "^12.0.0",
     "dayjs": "^1.11.0",

@@ -1,198 +1,223 @@
 import { Command } from 'commander';
 import * as fs from 'fs';
-import * as readline from 'readline';
-import path from 'path';
+import * as path from 'path';
 import dayjs from 'dayjs';
-import { resolveConfig } from '../config';
+import { resolveConfig, requireDeployPath } from '../config';
 import { scanSourceDir } from '../scanner';
 import { markModifiedEntries } from '../diff';
+import { checkPublish } from '../preflight';
+import { matchByFiles } from '../select';
 import { updateFrontmatter } from '../frontmatter';
 import { deployArticles } from '../deploy';
-import { selectArticles } from '../selector';
-import { printSuccess, printError, printInfo } from '../renderer';
-import { ArticleEntry } from '../types';
-import chalk from 'chalk';
+import { commitVault } from '../vault';
+import { waitForDeploy } from '../ci';
+import { entryJson } from '../format';
+import { articleUrl } from '../util';
+import { CliError, EXIT, Issue } from '../errors';
+import { emit, setJsonMode, step, text, warn } from '../ui';
+import { run } from '../run';
+import { ArticleEntry, GitResult } from '../types';
 
-/**
- * 交互式询问部署仓库路径
- */
-async function askDeployPath(): Promise<string | null> {
-  const rl = readline.createInterface({
-    input: process.stdin,
-    output: process.stdout,
-  });
-  const answer = await new Promise<string>((resolve) => {
-    rl.question(chalk.yellow('请输入部署仓库的本地路径（绝对路径）: '), resolve);
-  });
-  rl.close();
-
-  const raw = answer.trim();
-  if (!raw) {
-    printError('路径不能为空。');
-    return null;
+function printIssues(issues: Issue[], label: string): void {
+  for (const i of issues) {
+    warn(`${label} [${i.code}] ${i.path ? i.path + ': ' : ''}${i.message}`);
   }
-
-  // Expand ~ to home directory
-  const p = raw.startsWith('~') ? path.join(process.env.HOME || '', raw.slice(1)) : raw;
-
-  if (!path.isAbsolute(p)) {
-    printError(`请输入绝对路径，当前输入 "${raw}" 不是完整路径。`);
-    return null;
-  }
-
-  if (!fs.existsSync(p)) {
-    printError(`路径不存在: ${p}`);
-    return null;
-  }
-  if (!fs.existsSync(path.join(p, '.git'))) {
-    printError(`${p} 不是一个 Git 仓库。`);
-    return null;
-  }
-  console.log(chalk.dim(`部署路径: ${p}`));
-  return p;
 }
 
 export const publishCommand = new Command('publish')
-  .summary('发布文章到博客')
+  .summary('发布文章到线上博客（AI 优先，非交互）')
   .description(
-    '将草稿或已修改的文章发布到线上博客。\n\n' +
-    '  默认进入交互模式，在终端中用上下箭头和空格选择要发布的文章。\n' +
-    '  如果没有通过 --deploy 或 .blogrc 指定部署仓库路径，会在选择文章后询问。',
+    '把草稿或已修改的文章发布到线上：\n' +
+      '  1. 预检（不改文件）；2. 改 frontmatter 为 published；3. 复制到部署仓库并推送；\n' +
+      '  4. 提交并推送 vault（只提交这次发布的文件，--no-vault-commit 可关闭）。\n\n' +
+      '  必须显式给出文件或用 --all；没有交互式选择。\n' +
+      '  --json 输出结构化结果，--dry-run 只预演不落盘。',
   )
-  .option('-a, --all', '一键发布所有可发布的文章（草稿 + 已修改）')
-  .option('-l, --last', '快速发布最近修改过的一篇草稿')
-  .option('-y, --yes', '跳过确认提示，直接发布（需配合 --all 使用）')
-  .argument(
-    '[files...]',
-    '直接指定要发布的文件路径（空格分隔）。如: blog publish tech/docker.md life/note.md',
-  )
-  .addHelpText(
-    'after',
-    '\n示例:\n' +
-    '  $ blog publish                 进入交互模式选择文章，如未配置 deploy 路径会询问\n' +
-    '  $ blog publish --all           一键发布所有草稿和已修改的文章\n' +
-    '  $ blog publish --all --yes     跳过确认，直接发布（适合 CI/脚本）\n' +
-    '  $ blog publish --last          快速发布最近修改过的一篇草稿\n' +
-    '  $ blog publish posts/hello.md  直接发布指定文件\n' +
-    '  $ blog publish a.md b.md       一次发布多篇文章\n' +
-    '  $ blog --deploy ~/blog publish 通过全局选项指定部署路径\n' +
-    '\n说明:\n' +
-    '  只有 status 为 draft 或已发布但内容有修改的文章才会出现在发布列表中。\n' +
-    '  note（未分类）和 idea（想法）的文章不会出现在发布列表。\n' +
-    '  发布后，文章 status 将变为 published，同时记录 published_at 和 updated_at。',
-  )
+  .argument('[files...]', '相对 vault 的 markdown 路径')
+  .option('-a, --all', '发布全部草稿和已修改文章')
+  .option('--dry-run', '只检查并输出计划，不修改任何文件')
+  .option('--no-vault-commit', '不自动提交并推送 vault')
+  .option('--wait', '等待 Actions 完成并验证线上 URL')
+  .option('-j, --json', '输出 JSON')
   .action(async (files: string[], options, command: Command) => {
-    const globals = command.parent?.opts() || {};
-    const { sourceDir, deployPath: rawDeploy } = resolveConfig(globals);
-    let deployPath = rawDeploy; // 可能在交互询问后才确定
+    await run('publish', async () => {
+      const globals = command.parent?.opts() || {};
+      setJsonMode(Boolean(options.json || globals.json));
 
-    // 1. 扫描并标记修改状态（无 deploy 路径时跳过修改检测）
-    const allEntries = scanSourceDir(sourceDir);
-    markModifiedEntries(allEntries, sourceDir, deployPath);
+      const { sourceDir, deployPath, siteUrl } = resolveConfig(globals);
+      const deploy = requireDeployPath(deployPath);
+      const dryRun = Boolean(options.dryRun);
 
-    let selectedEntries: ArticleEntry[];
+      const entries = scanSourceDir(sourceDir);
+      markModifiedEntries(entries, sourceDir, deploy);
 
-    if (options.all) {
-      // --all: 发布所有草稿 + 已修改
-      selectedEntries = allEntries.filter(
-        (e) => e.effectiveStatus === 'draft' || e.isModified,
-      );
-      if (selectedEntries.length === 0) {
-        printInfo('没有需要发布的文章。');
+      let selected: ArticleEntry[];
+      let skipped: ArticleEntry[] = [];
+
+      if (options.all) {
+        selected = entries.filter((e) => e.effectiveStatus === 'draft' || e.isModified);
+      } else if (files.length > 0) {
+        const { matched, missing } = matchByFiles(entries, files, sourceDir);
+        if (missing.length > 0) {
+          throw new CliError(
+            'E_FILE_NOT_FOUND',
+            `找不到文件：${missing.join(', ')}`,
+            EXIT.USAGE,
+          );
+        }
+        skipped = matched.filter(
+          (e) => e.effectiveStatus === 'published' && !e.isModified,
+        );
+        selected = matched.filter(
+          (e) => !(e.effectiveStatus === 'published' && !e.isModified),
+        );
+      } else {
+        throw new CliError(
+          'E_USAGE',
+          '请指定要发布的文件，或使用 --all。本工具没有交互式选择器。',
+          EXIT.USAGE,
+        );
+      }
+
+      if (selected.length === 0) {
+        emit({
+          ok: true,
+          command: 'publish',
+          dryRun,
+          noop: true,
+          articles: [],
+          skipped: skipped.map((e) => entryJson(e, siteUrl)),
+        });
+        text(skipped.length > 0 ? '文章已是最新，无需发布。' : '没有需要发布的文章。');
         return;
       }
-      console.log(chalk.blue(`将发布 ${selectedEntries.length} 篇文章：`));
-      for (const e of selectedEntries) {
-        console.log(chalk.dim(`  • ${e.frontmatter.title || e.slug}`));
+
+      const { errors, warnings } = checkPublish(sourceDir, deploy, selected);
+      printIssues(warnings, '警告');
+
+      if (errors.length > 0) {
+        emit({
+          ok: false,
+          command: 'publish',
+          dryRun,
+          error: { code: 'E_PREFLIGHT', message: '预检未通过，未做任何修改。' },
+          issues: errors,
+          warnings,
+        });
+        printIssues(errors, '问题');
+        process.exit(EXIT.PREFLIGHT);
       }
-      if (!options.yes) {
-        console.log();
-        const rl = readline.createInterface({
-          input: process.stdin,
-          output: process.stdout,
+
+      const plan = selected.map((e) => entryJson(e, siteUrl));
+      const skippedJson = skipped.map((e) => entryJson(e, siteUrl));
+
+      if (dryRun) {
+        emit({
+          ok: true,
+          command: 'publish',
+          dryRun: true,
+          articles: plan,
+          skipped: skippedJson,
+          warnings,
         });
-        const answer = await new Promise<string>((resolve) => {
-          rl.question(chalk.yellow('确认发布? (y/N) '), resolve);
+        text(`将发布 ${plan.length} 篇（dry-run，未修改任何文件）：`);
+        for (const p of plan) text(`  ${p.path}${p.url ? ` → ${p.url}` : ''}`);
+        for (const s of skippedJson) text(`  （跳过，已是最新）${s.path}`);
+        return;
+      }
+
+      // 记录原始内容：部署失败时回滚 frontmatter，避免「本地已标记已发布、线上没发」的半截状态
+      const originals = new Map<string, string>();
+      for (const entry of selected) {
+        const filePath = path.join(sourceDir, entry.relativePath);
+        originals.set(filePath, fs.readFileSync(filePath, 'utf-8'));
+      }
+
+      const now = dayjs().format('YYYY-MM-DDTHH:mm:ssZ');
+      for (const entry of selected) {
+        updateFrontmatter(path.join(sourceDir, entry.relativePath), {
+          status: 'published',
+          // 重发旧文时保留首次发布时间
+          published_at: entry.frontmatter.published_at || now,
+          updated_at: now,
         });
-        rl.close();
-        if (answer.toLowerCase() !== 'y') {
-          printInfo('已取消。');
-          return;
+        step(`更新 frontmatter: ${entry.relativePath}`);
+      }
+
+      step('部署到 blog-repo');
+      let dep: GitResult;
+      try {
+        dep = deployArticles(sourceDir, deploy, selected);
+      } catch (err) {
+        for (const [filePath, content] of originals) fs.writeFileSync(filePath, content);
+        step('部署失败，已把 frontmatter 还原');
+        throw err;
+      }
+
+      let vault: GitResult = { commit: null, pushed: false, skipped: true };
+      if (options.vaultCommit !== false) {
+        const titles = selected
+          .map((e) => e.frontmatter.title || e.slug)
+          .slice(0, 3)
+          .join(', ');
+        const more = selected.length > 3 ? ` 等 ${selected.length} 篇` : '';
+        try {
+          vault = commitVault(
+            sourceDir,
+            selected.map((e) => e.relativePath),
+            `note: 发布 ${selected.length} 篇文章 — ${titles}${more}`,
+          );
+        } catch (err: any) {
+          if (err instanceof CliError) {
+            throw new CliError(
+              err.code,
+              `部署仓库已推送 ${dep.commit}，但 ${err.message}`,
+              err.exitCode,
+              [{ code: 'E_VAULT_NOT_PUSHED', message: err.message }],
+            );
+          }
+          throw err;
         }
       }
-    } else if (options.last) {
-      // --last: 最新修改的一篇草稿
-      const drafts = allEntries.filter((e) => e.effectiveStatus === 'draft');
-      if (drafts.length === 0) {
-        printInfo('没有草稿可供发布。');
-        return;
-      }
-      drafts.sort((a, b) => {
-        const aStat = fs.statSync(
-          path.join(sourceDir, a.relativePath),
-        );
-        const bStat = fs.statSync(
-          path.join(sourceDir, b.relativePath),
-        );
-        return bStat.mtimeMs - aStat.mtimeMs;
-      });
-      selectedEntries = [drafts[0]];
-    } else if (files.length > 0) {
-      // 直接指定文件
-      const fileSet = new Set(files.map((f) => path.normalize(f)));
-      selectedEntries = allEntries.filter((e) => fileSet.has(e.relativePath));
 
-      const skipped = selectedEntries.filter(
-        (e) => e.effectiveStatus === 'published' && !e.isModified,
-      );
-      selectedEntries = selectedEntries.filter(
-        (e) => !(e.effectiveStatus === 'published' && !e.isModified),
-      );
-
-      if (skipped.length > 0) {
-        console.log(
-          chalk.dim(`已跳过 ${skipped.length} 篇已发布且未修改的文章。`),
-        );
-      }
-    } else {
-      // 交互式多选
-      selectedEntries = await selectArticles(allEntries, 'publish');
-    }
-
-    if (selectedEntries.length === 0) {
-      printInfo('没有需要发布的文章。');
-      return;
-    }
-
-    // 如果没有 deploy 路径，交互式询问（在选择文章之后）
-    if (!deployPath) {
-      console.log();
-      console.log(chalk.dim('未找到部署仓库路径（可通过 --deploy 或 blog init 预先配置）。'));
-      deployPath = await askDeployPath();
-      if (!deployPath) {
-        return; // askDeployPath 已打印错误信息
-      }
-    }
-
-    // 2. 更新每个文件的 frontmatter
-    const now = dayjs().format('YYYY-MM-DDTHH:mm:ssZ');
-    console.log(chalk.blue(`\n正在更新 ${selectedEntries.length} 篇文章的 frontmatter...`));
-
-    for (const entry of selectedEntries) {
-      const filePath = path.join(sourceDir, entry.relativePath);
-      updateFrontmatter(filePath, {
+      const resultArticles = selected.map((e) => ({
+        ...entryJson(e, siteUrl),
         status: 'published',
-        published_at: now,
-        updated_at: now,
-      });
-      console.log(chalk.dim(`  → ${entry.fileName}`));
-    }
+      }));
 
-    // 3. 部署
-    try {
-      deployArticles({ deployPath }, selectedEntries);
-    } catch (err: any) {
-      printError(err.message);
-      process.exit(1);
-    }
+      let ci: { runId: number | null; httpStatus: number | null; timedOut: boolean } | null = null;
+      if (options.wait && dep.commit) {
+        const url = articleUrl(siteUrl, selected[0].slug);
+        ci = waitForDeploy(deploy, dep.commit, url);
+      }
+
+      emit({
+        ok: true,
+        command: 'publish',
+        dryRun: false,
+        articles: resultArticles,
+        skipped: skippedJson,
+        deploy: { path: deploy, commit: dep.commit, pushed: dep.pushed },
+        vault: {
+          path: sourceDir,
+          commit: vault.commit,
+          pushed: vault.pushed,
+          skipped: vault.skipped,
+        },
+        ...(ci ? { ci } : {}),
+      });
+
+      text(`已发布 ${resultArticles.length} 篇：`);
+      for (const p of resultArticles) {
+        text(`  ${p.title}${p.url ? `\n    ${p.url}` : ''}`);
+      }
+      text();
+      text(`blog-repo：${dep.commit ?? '无改动'}${dep.pushed ? '（已推送）' : ''}`);
+      text(
+        `vault：${vault.skipped ? '无改动，跳过' : `${vault.commit}（已推送）`}`,
+      );
+      if (ci) {
+        text(`Actions：run ${ci.runId ?? '?'}${ci.httpStatus ? `，页面 HTTP ${ci.httpStatus}` : ''}`);
+      }
+    });
   });

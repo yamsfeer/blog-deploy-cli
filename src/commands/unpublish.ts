@@ -1,130 +1,143 @@
 import { Command } from 'commander';
-import * as fs from 'fs';
-import * as readline from 'readline';
-import path from 'path';
-import { resolveConfig } from '../config';
+import * as path from 'path';
+import dayjs from 'dayjs';
+import { resolveConfig, requireDeployPath } from '../config';
 import { scanSourceDir } from '../scanner';
 import { markModifiedEntries } from '../diff';
+import { checkUnpublish } from '../preflight';
+import { matchByFiles } from '../select';
 import { updateFrontmatter } from '../frontmatter';
-import { undeployArticles } from '../deploy';
-import { selectArticles } from '../selector';
-import { printSuccess, printError, printInfo } from '../renderer';
-import { ArticleEntry } from '../types';
-import chalk from 'chalk';
+import { removeArticles } from '../deploy';
+import { commitVault } from '../vault';
+import { entryJson } from '../format';
+import { CliError, EXIT, Issue } from '../errors';
+import { emit, setJsonMode, step, text, warn } from '../ui';
+import { run } from '../run';
+import { GitResult } from '../types';
 
-async function askDeployPath(): Promise<string | null> {
-  const rl = readline.createInterface({
-    input: process.stdin,
-    output: process.stdout,
-  });
-  const answer = await new Promise<string>((resolve) => {
-    rl.question(chalk.yellow('请输入部署仓库的本地路径（绝对路径）: '), resolve);
-  });
-  rl.close();
-
-  const raw = answer.trim();
-  if (!raw) {
-    printError('路径不能为空。');
-    return null;
+function printIssues(issues: Issue[], label: string): void {
+  for (const i of issues) {
+    warn(`${label} [${i.code}] ${i.path ? i.path + ': ' : ''}${i.message}`);
   }
-
-  // Expand ~ to home directory
-  const p = raw.startsWith('~') ? path.join(process.env.HOME || '', raw.slice(1)) : raw;
-
-  if (!path.isAbsolute(p)) {
-    printError(`请输入绝对路径，当前输入 "${raw}" 不是完整路径。`);
-    return null;
-  }
-
-  if (!fs.existsSync(p)) {
-    printError(`路径不存在: ${p}`);
-    return null;
-  }
-  if (!fs.existsSync(path.join(p, '.git'))) {
-    printError(`${p} 不是一个 Git 仓库。`);
-    return null;
-  }
-  console.log(chalk.dim(`部署路径: ${p}`));
-  return p;
 }
 
 export const unpublishCommand = new Command('unpublish')
-  .summary('下架已发布的文章')
+  .summary('下架已发布文章（AI 优先，非交互）')
   .description(
-    '将已发布的文章从线上博客移除，恢复为 draft 状态。\n' +
-    '  执行后会从部署仓库删除对应文件、git commit & push，\n' +
-    '  本地文章 status 改回 draft，移除 published_at 字段。\n' +
-    '  不提供参数时进入交互模式，可多选要下架的文章。',
+    '把已发布文章从线上移除：从部署仓库删除文件并推送，本地状态改回 draft、\n' +
+      '  移除 published_at，然后提交并推送 vault（--no-vault-commit 可关闭）。\n' +
+      '  必须显式给出文件。',
   )
-  .argument(
-    '[files...]',
-    '要下架的文章路径（空格分隔）。不提供则进入交互模式。',
-  )
-  .addHelpText(
-    'after',
-    '\n示例:\n' +
-    '  $ blog unpublish                 进入交互模式，多选要下架的文章\n' +
-    '  $ blog unpublish tech/docker.md  直接下架指定文章\n' +
-    '\n说明:\n' +
-    '  只能下架已发布的文章（status: published）。\n' +
-    '  下架后文章恢复为 draft，可在修改后重新发布。',
-  )
-  .action(async (files: string[], _, command: Command) => {
-    const globals = command.parent?.opts() || {};
-    const { sourceDir, deployPath: rawDeploy } = resolveConfig(globals);
-    let deployPath = rawDeploy;
+  .argument('[files...]', '相对 vault 的 markdown 路径')
+  .option('--dry-run', '只检查并输出计划，不修改任何文件')
+  .option('--no-vault-commit', '不自动提交并推送 vault')
+  .option('-j, --json', '输出 JSON')
+  .action(async (files: string[], options, command: Command) => {
+    await run('unpublish', async () => {
+      const globals = command.parent?.opts() || {};
+      setJsonMode(Boolean(options.json || globals.json));
 
-    // 扫描并标记修改状态
-    const allEntries = scanSourceDir(sourceDir);
-    markModifiedEntries(allEntries, sourceDir, deployPath);
+      const { sourceDir, deployPath, siteUrl } = resolveConfig(globals);
+      const deploy = requireDeployPath(deployPath);
+      const dryRun = Boolean(options.dryRun);
 
-    let selectedEntries: ArticleEntry[];
+      if (files.length === 0) {
+        throw new CliError(
+          'E_USAGE',
+          '请指定要下架的文件。本工具没有交互式选择器。',
+          EXIT.USAGE,
+        );
+      }
 
-    if (files.length > 0) {
-      // 直接指定文件
-      const fileSet = new Set(files.map((f) => path.normalize(f)));
-      selectedEntries = allEntries.filter(
-        (e) =>
-          e.effectiveStatus === 'published' && fileSet.has(e.relativePath),
-      );
-    } else {
-      // 交互式多选
-      selectedEntries = await selectArticles(allEntries, 'unpublish');
-    }
+      const entries = scanSourceDir(sourceDir);
+      markModifiedEntries(entries, sourceDir, deploy);
 
-    if (selectedEntries.length === 0) {
-      printInfo('没有要下架的文章。');
-      return;
-    }
+      const { matched, missing } = matchByFiles(entries, files, sourceDir);
+      if (missing.length > 0) {
+        throw new CliError('E_FILE_NOT_FOUND', `找不到文件：${missing.join(', ')}`, EXIT.USAGE);
+      }
 
-    // 如果没有 deploy 路径，交互式询问
-    if (!deployPath) {
-      console.log();
-      console.log(chalk.dim('未找到部署仓库路径（可通过 --deploy 或 blog init 预先配置）。'));
-      deployPath = await askDeployPath();
-      if (!deployPath) {
+      const { errors, warnings } = checkUnpublish(sourceDir, deploy, matched);
+      printIssues(warnings, '警告');
+
+      if (errors.length > 0) {
+        emit({
+          ok: false,
+          command: 'unpublish',
+          dryRun,
+          error: { code: 'E_PREFLIGHT', message: '预检未通过，未做任何修改。' },
+          issues: errors,
+          warnings,
+        });
+        printIssues(errors, '问题');
+        process.exit(EXIT.PREFLIGHT);
+      }
+
+      const plan = matched.map((e) => entryJson(e, siteUrl));
+
+      if (dryRun) {
+        emit({ ok: true, command: 'unpublish', dryRun: true, articles: plan, warnings });
+        text(`将下架 ${plan.length} 篇（dry-run，未修改任何文件）：`);
+        for (const p of plan) text(`  ${p.path}`);
         return;
       }
-    }
 
-    // 更新 frontmatter：改回 draft，移除 published_at
-    console.log(
-      chalk.blue(`\n正在更新 ${selectedEntries.length} 篇文章的 frontmatter...`),
-    );
-    for (const entry of selectedEntries) {
-      const filePath = path.join(sourceDir, entry.relativePath);
-      updateFrontmatter(filePath, {
-        status: 'draft',
-        published_at: undefined,
+      const now = dayjs().format('YYYY-MM-DDTHH:mm:ssZ');
+      for (const entry of matched) {
+        updateFrontmatter(path.join(sourceDir, entry.relativePath), {
+          status: 'draft',
+          published_at: undefined,
+          updated_at: now,
+        });
+        step(`改回 draft: ${entry.relativePath}`);
+      }
+
+      step('从 blog-repo 删除');
+      const dep: GitResult = removeArticles(deploy, matched);
+
+      let vault: GitResult = { commit: null, pushed: false, skipped: true };
+      if (options.vaultCommit !== false) {
+        const titles = matched
+          .map((e) => e.frontmatter.title || e.slug)
+          .slice(0, 3)
+          .join(', ');
+        try {
+          vault = commitVault(
+            sourceDir,
+            matched.map((e) => e.relativePath),
+            `note: 下架 ${matched.length} 篇文章 — ${titles}`,
+          );
+        } catch (err: any) {
+          if (err instanceof CliError) {
+            throw new CliError(
+              err.code,
+              `部署仓库已处理（${dep.commit ?? '无改动'}），但 ${err.message}`,
+              err.exitCode,
+            );
+          }
+          throw err;
+        }
+      }
+
+      const resultArticles = matched.map((e) => ({ ...entryJson(e, siteUrl), status: 'draft' }));
+
+      emit({
+        ok: true,
+        command: 'unpublish',
+        dryRun: false,
+        articles: resultArticles,
+        deploy: { path: deploy, commit: dep.commit, pushed: dep.pushed, skipped: dep.skipped },
+        vault: {
+          path: sourceDir,
+          commit: vault.commit,
+          pushed: vault.pushed,
+          skipped: vault.skipped,
+        },
       });
-      console.log(chalk.dim(`  → ${entry.fileName}`));
-    }
 
-    // 从部署仓库删除
-    try {
-      undeployArticles({ deployPath }, selectedEntries);
-    } catch (err: any) {
-      printError(err.message);
-      process.exit(1);
-    }
+      text(`已下架 ${resultArticles.length} 篇：`);
+      for (const p of resultArticles) text(`  ${p.title}`);
+      text(`blog-repo：${dep.commit ?? '无改动'}${dep.pushed ? '（已推送）' : ''}`);
+      text(`vault：${vault.skipped ? '无改动，跳过' : `${vault.commit}（已推送）`}`);
+    });
   });
