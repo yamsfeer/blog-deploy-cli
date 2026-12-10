@@ -27,37 +27,25 @@ ln -s "$PWD/bin/index.js" /usr/local/bin/blog   # 或者用包装脚本
 
 依赖 Node.js >= 18。
 
-## 配置
+## 参数
 
-**可以在任意目录执行 `blog`。** 路径按优先级解析：
+**不使用任何配置文件。** 路径每次由命令行给出，所以在任何目录、任何机器上都能直接跑。
 
-1. `--source <vault>` / `--deploy <部署仓库>`
-2. 从当前目录向上查找的 `.blogrc`（当前在 vault 里时）
-3. 全局配置 `~/.config/blog/config.json`（遵循 `XDG_CONFIG_HOME`）
+| 参数 | 必填 | 作用 |
+|---|---|---|
+| `--source <vault>` | 是（`docs` 除外） | 笔记仓库根目录 |
+| `--deploy <部署仓库>` | `list` / `check` / `publish` / `unpublish` 必填 | 部署仓库本地 clone |
+| `--site-url <url>` | 否 | 站点根地址，用于输出文章 URL |
 
-都找不到 vault 时报 `E_CONFIG_NO_SOURCE` 并以 1 退出，不会把当前目录当成 vault 扫描。
+缺 `--source` → `E_CONFIG_NO_SOURCE`；缺 `--deploy` → `E_CONFIG_NO_DEPLOY`；都以退出码 1 结束。
 
-`blog init --deploy <路径> --site-url <url>` 会同时写当前目录的 `.blogrc` 和全局配置（`--no-global` 只写本地）。`.blogrc` 不要提交进 git。
-
-```json
-{
-  "deployPath": "/home/yams/blog/repos/blog-repo",
-  "siteUrl": "https://yamsfeer.github.io"
-}
+```bash
+blog status --source ~/blog/repos/blog-obsidian-vault \
+            --deploy ~/blog/repos/blog-repo \
+            --site-url https://yamsfeer.github.io
 ```
 
-全局配置多一个 `sourceDir`：
-
-```json
-{
-  "sourceDir": "/home/yams/blog/repos/blog-obsidian-vault",
-  "deployPath": "/home/yams/blog/repos/blog-repo",
-  "siteUrl": "https://yamsfeer.github.io"
-}
-```
-
-- `deployPath`：部署仓库的本地 clone。
-- `siteUrl`：可选，用于输出文章 URL（`<siteUrl>/<slug>.html`）。
+文件参数支持相对当前目录、相对 vault 根、绝对路径三种写法。
 
 ## 命令
 
@@ -70,7 +58,6 @@ ln -s "$PWD/bin/index.js" /usr/local/bin/blog   # 或者用包装脚本
 | `blog draft <files...>` | 标记为草稿（可补 title/date） | 是 |
 | `blog idea <files...>` | 标记为想法（排除出候选） | 是 |
 | `blog status [--json]` | 仓库与发布状态总览 | 否 |
-| `blog init --deploy <path>` | 写 `.blogrc` + 全局配置 | 是 |
 | `blog docs [主题]` | 打印内置说明（状态/命令/流程/排错） | 否 |
 
 发布相关选项：
@@ -137,35 +124,40 @@ ln -s "$PWD/bin/index.js" /usr/local/bin/blog   # 或者用包装脚本
 **发布一篇新文章**
 
 ```bash
-cd /path/to/vault
-blog draft "技术杂谈/x.md"          # 补 title/date，标记为 draft
-blog check "技术杂谈/x.md" --json   # 预检（可选，publish 内部也会做）
-blog publish "技术杂谈/x.md" --json --wait
+V=~/blog/repos/blog-obsidian-vault
+D=~/blog/repos/blog-repo
+
+blog draft   --source $V "技术杂谈/x.md"                 # 补 title/date，标记为 draft
+blog check   --source $V --deploy $D "技术杂谈/x.md"      # 预检（publish 内部也会做）
+blog publish --source $V --deploy $D "技术杂谈/x.md" --json --wait
 ```
 
 **修改已发布文章后重发**
 
 ```bash
-blog list --json          # 看到 status = "modified"
-blog publish "技术杂谈/x.md" --json --wait
+V=~/blog/repos/blog-obsidian-vault
+D=~/blog/repos/blog-repo
+
+blog list    --source $V --deploy $D --json          # 看到 status = "modified"
+blog publish --source $V --deploy $D "技术杂谈/x.md" --json --wait
 ```
 
 **下架**
 
 ```bash
-blog unpublish "技术杂谈/x.md" --json
+blog unpublish --source $V --deploy $D "技术杂谈/x.md" --json
 ```
 
 **先看会发生什么**
 
 ```bash
-blog publish "技术杂谈/x.md" --dry-run --json
+blog publish --source $V --deploy $D "技术杂谈/x.md" --dry-run --json
 ```
 
 **接手前看局面**
 
 ```bash
-blog status --json
+blog status --source $V --deploy $D --json
 ```
 
 ## 行为保证

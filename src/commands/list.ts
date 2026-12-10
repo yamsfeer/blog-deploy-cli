@@ -1,5 +1,5 @@
 import { Command } from 'commander';
-import { resolveConfig } from '../config';
+import { resolveConfig, requireDeployPath } from '../config';
 import { scanSourceDir } from '../scanner';
 import { markModifiedEntries } from '../diff';
 import { countEntries, entryJson } from '../format';
@@ -45,6 +45,7 @@ export const listCommand = new Command('list')
       setJsonMode(Boolean(options.json || globals.json));
 
       const { sourceDir, deployPath, siteUrl } = resolveConfig(globals);
+      requireDeployPath(deployPath);
       const entries = scanSourceDir(sourceDir);
       markModifiedEntries(entries, sourceDir, deployPath);
 

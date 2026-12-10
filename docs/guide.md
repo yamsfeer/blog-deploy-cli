@@ -20,38 +20,28 @@ blog-deploy-cli = 本工具 + 站点模板，不参与上线
 - **部署仓库**：真正上线的文章（`posts/`）和构建脚本。文件名就是 URL。
 - **本 CLI**：扫描、预检、改 frontmatter、复制、提交、推送。不生成 HTML。
 
-## 配置与路径（config / paths）
+## 参数（paths）
 
-**可以在任何目录执行 `blog`。** 路径按下面的优先级解析：
+**没有配置文件。** 路径每次由命令行显式给出，因此可以在任何目录执行，换机器也不用配置。
 
-1. 命令行参数 `--source <vault>` / `--deploy <部署仓库>`（最高）
-2. 从当前目录向上查找的 `.blogrc`（如果当前在 vault 里）
-3. 全局配置 `~/.config/blog/config.json`（`XDG_CONFIG_HOME` 生效时用 `$XDG_CONFIG_HOME/blog/config.json`）
-
-三者都找不到 vault 时，命令以 `E_CONFIG_NO_SOURCE` 退出（码 1），**不会**把当前目录当成 vault 去扫描。
-
-`.blogrc` 和全局配置都是同一个结构：
-
-```json
-{
-  "deployPath": "/home/yams/blog/repos/blog-repo",
-  "siteUrl": "https://yamsfeer.github.io"
-}
+```
+--source <vault>       必填（docs 除外）        笔记仓库根目录
+--deploy <部署仓库>     发布类命令必填          部署仓库的本地 clone
+--site-url <url>       可选                    站点根地址，用于输出文章 URL
 ```
 
-全局配置多一个 `sourceDir`：
-
-```json
-{
-  "sourceDir": "/home/yams/blog/repos/blog-obsidian-vault",
-  "deployPath": "/home/yams/blog/repos/blog-repo",
-  "siteUrl": "https://yamsfeer.github.io"
-}
-```
-
-`blog init --deploy <部署仓库> [--site-url <url>]` 会在当前目录写 `.blogrc`，同时把这两个路径写进全局配置（`--no-global` 可只写本地）。
+- `list`、`check`、`publish`、`unpublish` 需要 `--source` + `--deploy`。
+- `draft`、`idea` 只需要 `--source`。
+- `status` 需要 `--source`，`--deploy` 可选（不给就只显示 vault 信息）。
+- 缺 `--source` 报 `E_CONFIG_NO_SOURCE`，缺 `--deploy` 报 `E_CONFIG_NO_DEPLOY`，退出码 1。
 
 文件参数支持三种写法：相对当前目录、相对 vault 根、绝对路径。
+
+```bash
+blog status --source ~/blog/repos/blog-obsidian-vault \
+            --deploy ~/blog/repos/blog-repo \
+            --site-url https://yamsfeer.github.io
+```
 
 ## 状态（states）
 
@@ -72,18 +62,19 @@ blog-deploy-cli = 本工具 + 站点模板，不参与上线
 
 ## 命令（commands）
 
+以下 `$P` 代表公共参数：`--source <vault> --deploy <repo> [--site-url <url>]`。
+
 | 命令 | 写 vault | 写部署仓库 | 说明 |
 |---|---|---|---|
-| `blog status [--json]` | — | — | HEAD、dirty、领先远端提交数、各状态数量 |
-| `blog list [--json]` | — | — | 默认：草稿 + 已修改 |
-| `blog list --published [--json]` | — | — | 线上有什么 |
-| `blog check <文件...> [--all] [--json]` | — | — | 只读预检；不通过退出 2 |
-| `blog publish <文件...> [--all]` | 改 frontmatter | commit + push | 默认连带提交并推送 vault |
-| `blog unpublish <文件...>` | 改回 draft | 删除 + commit + push | 见「软下架」 |
-| `blog draft <文件...>` | 标 draft（可补 title/date） | — | |
-| `blog idea <文件...>` | 标 idea | — | |
-| `blog init --deploy <路径>` | 写配置 | — | |
-| `blog docs [主题]` | — | — | 打印本说明；`blog docs 状态` 只看某节 |
+| `blog status $P` | — | — | HEAD、dirty、领先远端提交数、各状态数量 |
+| `blog list $P [--json]` | — | — | 默认：草稿 + 已修改 |
+| `blog list $P --published` | — | — | 线上有什么 |
+| `blog check $P <文件...> [--all]` | — | — | 只读预检；不通过退出 2 |
+| `blog publish $P <文件...> [--all]` | 改 frontmatter | commit + push | 默认连带提交并推送 vault |
+| `blog unpublish $P <文件...>` | 改回 draft | 删除 + commit + push | 见「软下架」 |
+| `blog draft --source <vault> <文件...>` | 标 draft（可补 title/date） | — | |
+| `blog idea --source <vault> <文件...>` | 标 idea | — | |
+| `blog docs [主题]` | — | — | 打印本说明 |
 
 发布相关选项：
 
@@ -97,7 +88,7 @@ blog-deploy-cli = 本工具 + 站点模板，不参与上线
 ## 发布流程（publish flow）
 
 ```
-解析配置 → 扫描 vault → 选文章（文件参数或 --all）
+读参数 → 扫描 vault → 选文章（文件参数或 --all）
   → 预检：文件存在 / 状态可发布 / 有 title / 有 date（警告）
           / 无本地图片 / 无 [[双链图片]] / 批次不重名
           / 不与已发布文章重名 / 部署仓库干净
@@ -120,17 +111,19 @@ blog-deploy-cli = 本工具 + 站点模板，不参与上线
 
 ## AI 标准动作（workflow）
 
+设 `V=~/blog/repos/blog-obsidian-vault`、`D=~/blog/repos/blog-repo`。
+
 1. 写文章：直接写进 vault，不加 status。
-2. 用户说可以发 → `blog draft <文件>`，再 `blog publish <文件> --json --wait`。
-3. 改已发布文章 → 改完直接 `blog publish <文件> --json --wait`（`list` 会显示 `modified`）。
-4. 下线 → `blog unpublish <文件> --json`。
-5. 不确定先看 → `blog status --json`；只想预演 → `--dry-run`。
+2. 用户说可以发 → `blog draft --source $V <文件>`，再 `blog publish --source $V --deploy $D <文件> --json --wait`。
+3. 改已发布文章 → 改完直接重发（`list` 会显示 `modified`）。
+4. 下线 → `blog unpublish --source $V --deploy $D <文件> --json`。
+5. 不确定先看 → `blog status --source $V --deploy $D --json`；只想预演 → `--dry-run`。
 
 ## 验证（verify）
 
 - `--wait` 会轮询 `gh run`，再 `curl` 文章 URL。
 - 手动：`gh run list -R <owner>/<repo> -L 3`，或看 Actions 页面。
-- 文章 URL = `<siteUrl>/<URL 编码后的 slug>.html`；`siteUrl` 在配置里。
+- 文章 URL = `<siteUrl>/<URL 编码后的 slug>.html`；没给 `--site-url` 时 JSON 里的 `url` 为 null。
 - 列表页是部署仓库模板生成的 `articles.html`，首页显示最近 5 篇。
 
 ## 输出与失败（output / exit codes）
@@ -141,12 +134,12 @@ blog-deploy-cli = 本工具 + 站点模板，不参与上线
 | 码 | 含义 |
 |---|---|
 | 0 | 成功（包括无改动、noop） |
-| 1 | 用法 / 配置 / 找不到文件 |
+| 1 | 用法 / 缺少路径参数 / 找不到文件 |
 | 2 | 预检未通过，没有写入任何文件 |
 | 3 | 已产生本地提交，但推送失败（提交保留） |
 | 4 | 部署或线上验证失败 |
 
-- 错误码（按 `error.code` / `issues[].code` 分支）：`E_CONFIG_NO_SOURCE`、`E_CONFIG_NO_DEPLOY`、`E_USAGE`、`E_FILE_NOT_FOUND`、`E_NOT_PUBLISHABLE`、`E_NOT_PUBLISHED`、`E_NO_TITLE`（警告）、`E_LOCAL_IMAGE`、`E_WIKILINK_IMAGE`、`E_NAME_COLLISION`、`E_BATCH_DUPLICATE`、`E_DEPLOY_MISSING`、`E_DEPLOY_NOT_GIT`、`E_DEPLOY_DIRTY`、`E_GIT`、`E_GIT_PUSH`、`E_CI_FAILED`。
+- 错误码（按 `error.code` / `issues[].code` 分支）：`E_CONFIG_NO_SOURCE`、`E_CONFIG_SOURCE_MISSING`、`E_CONFIG_NO_DEPLOY`、`E_USAGE`、`E_FILE_NOT_FOUND`、`E_NOT_PUBLISHABLE`、`E_NOT_PUBLISHED`、`E_NO_TITLE`（警告）、`E_LOCAL_IMAGE`、`E_WIKILINK_IMAGE`、`E_NAME_COLLISION`、`E_BATCH_DUPLICATE`、`E_DEPLOY_MISSING`、`E_DEPLOY_NOT_GIT`、`E_DEPLOY_DIRTY`、`E_GIT`、`E_GIT_PUSH`、`E_CI_FAILED`。
 
 ## 已知限制（limits）
 
@@ -159,11 +152,12 @@ blog-deploy-cli = 本工具 + 站点模板，不参与上线
 
 | 现象 | 原因 / 处理 |
 |---|---|
-| `E_CONFIG_NO_SOURCE` | 当前目录不在 vault 里，也没全局配置。用 `--source`，或在 vault 里 `blog init`。 |
-| `E_CONFIG_NO_DEPLOY` | 配置里没有 `deployPath`。`blog init --deploy <路径>` 或 `--deploy`。 |
+| `E_CONFIG_NO_SOURCE` | 没给 `--source`。加上 vault 路径。 |
+| `E_CONFIG_SOURCE_MISSING` | `--source` 指向的目录不存在。 |
+| `E_CONFIG_NO_DEPLOY` | 没给 `--deploy`。发布类命令必须给部署仓库路径。 |
 | `E_DEPLOY_DIRTY` | 部署仓库有未提交改动，先 `cd <部署仓库> && git status` 处理；CLI 不会替你丢弃改动。 |
 | `E_NAME_COLLISION` | 新文章与线上已有文件同名。改名后再发。 |
 | `E_LOCAL_IMAGE` / `E_WIKILINK_IMAGE` | 文章带图，当前版本不支持。去掉图或等图片方案。 |
-| `E_GIT_PUSH` | 推送失败；本地提交保留。检查网络/凭据后手动 `git push`，或用退出码 3 判断。 |
+| `E_GIT_PUSH` | 推送失败；本地提交保留。检查网络/凭据后手动 `git push`，或按退出码 3 判断。 |
 | `E_CI_FAILED` | Actions 构建失败；`gh run view <id> --log-failed` 看日志。 |
-| 发布后 URL 404 | 先确认 Actions 跑完；再确认 `siteUrl` 和文件名（URL 用文件名编码）。 |
+| 发布后 URL 404 | 先确认 Actions 跑完；再确认 `--site-url` 和文件名（URL 用文件名编码）。 |

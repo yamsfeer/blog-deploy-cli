@@ -1,6 +1,6 @@
 {
   "name": "@yams/blog-deploy-cli",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "AI-first CLI to publish Obsidian markdown notes to a GitHub Pages blog",
   "keywords": [
     "blog",
