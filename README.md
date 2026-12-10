@@ -29,7 +29,15 @@ ln -s "$PWD/bin/index.js" /usr/local/bin/blog   # 或者用包装脚本
 
 ## 配置
 
-在 vault 根目录放一个 `.blogrc`（**不要提交进 git**）：
+**可以在任意目录执行 `blog`。** 路径按优先级解析：
+
+1. `--source <vault>` / `--deploy <部署仓库>`
+2. 从当前目录向上查找的 `.blogrc`（当前在 vault 里时）
+3. 全局配置 `~/.config/blog/config.json`（遵循 `XDG_CONFIG_HOME`）
+
+都找不到 vault 时报 `E_CONFIG_NO_SOURCE` 并以 1 退出，不会把当前目录当成 vault 扫描。
+
+`blog init --deploy <路径> --site-url <url>` 会同时写当前目录的 `.blogrc` 和全局配置（`--no-global` 只写本地）。`.blogrc` 不要提交进 git。
 
 ```json
 {
@@ -38,10 +46,18 @@ ln -s "$PWD/bin/index.js" /usr/local/bin/blog   # 或者用包装脚本
 }
 ```
 
-- `deployPath`：部署仓库的本地 clone 路径。
-- `siteUrl`：可选。用于在输出里给出文章线上 URL（`<siteUrl>/<slug>.html`）。
+全局配置多一个 `sourceDir`：
 
-也可以用 `blog init --deploy <path> --site-url <url>` 生成。命令从当前目录向上查找 `.blogrc`，所以在 vault 子目录里执行也能找到。
+```json
+{
+  "sourceDir": "/home/yams/blog/repos/blog-obsidian-vault",
+  "deployPath": "/home/yams/blog/repos/blog-repo",
+  "siteUrl": "https://yamsfeer.github.io"
+}
+```
+
+- `deployPath`：部署仓库的本地 clone。
+- `siteUrl`：可选，用于输出文章 URL（`<siteUrl>/<slug>.html`）。
 
 ## 命令
 
@@ -54,7 +70,8 @@ ln -s "$PWD/bin/index.js" /usr/local/bin/blog   # 或者用包装脚本
 | `blog draft <files...>` | 标记为草稿（可补 title/date） | 是 |
 | `blog idea <files...>` | 标记为想法（排除出候选） | 是 |
 | `blog status [--json]` | 仓库与发布状态总览 | 否 |
-| `blog init --deploy <path>` | 写 `.blogrc` | 是 |
+| `blog init --deploy <path>` | 写 `.blogrc` + 全局配置 | 是 |
+| `blog docs [主题]` | 打印内置说明（状态/命令/流程/排错） | 否 |
 
 发布相关选项：
 

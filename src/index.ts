@@ -9,8 +9,9 @@ import { unpublishCommand } from './commands/unpublish';
 import { draftCommand } from './commands/draft';
 import { ideaCommand } from './commands/idea';
 import { statusCommand } from './commands/status';
+import { docsCommand } from './commands/docs';
 
-const VERSION = '0.2.0';
+const VERSION = '0.3.0';
 
 const program = new Command();
 
@@ -35,7 +36,9 @@ program
       '  blog publish 文章.md --dry-run       只预演\n' +
       '  blog publish 文章.md --wait          发布并等 Actions、验证线上 URL\n' +
       '  blog unpublish 文章.md --json        下架\n' +
-      '  blog status --json                   当前局面总览\n',
+      '  blog status --json                   当前局面总览\n' +
+      '  blog docs                            完整使用说明（状态/命令/流程/排错）\n' +
+      '  blog docs 状态                       只看某一节\n',
   );
 
 program.addCommand(initCommand);
@@ -46,6 +49,7 @@ program.addCommand(unpublishCommand);
 program.addCommand(draftCommand);
 program.addCommand(ideaCommand);
 program.addCommand(statusCommand);
+program.addCommand(docsCommand);
 
 program.action(() => {
   // 没有子命令时不进入任何交互，直接给出帮助并以非 0 退出，避免 AI 卡住

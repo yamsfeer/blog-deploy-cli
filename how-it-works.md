@@ -22,7 +22,7 @@
 | 文件 | 职责 |
 |---|---|
 | `src/index.ts` | 命令注册、全局选项（`--source` / `--deploy` / `--json`） |
-| `src/config.ts` | 查找 `.blogrc`、解析配置、`deployPath` 校验 |
+| `src/config.ts` | 配置解析：命令行 > 向上查找 `.blogrc` > 全局 `~/.config/blog/config.json` |
 | `src/scanner.ts` | 递归扫描 `.md`，跳过隐藏目录和 `node_modules` |
 | `src/frontmatter.ts` | 解析/序列化 frontmatter，正文哈希 |
 | `src/diff.ts` | 用正文 SHA256 判断已发布文章是否被改过 |
@@ -36,6 +36,7 @@
 | `src/format.ts` | JSON 序列化（日期归一化、URL 拼接） |
 | `src/errors.ts` | `CliError`、错误码、退出码常量 |
 | `src/util.ts` | 图片引用提取、代码块剥离 |
+| `src/commands/docs.ts` | `blog docs`：打印内置 `docs/guide.md` |
 
 ## `blog publish` 的完整流程
 
