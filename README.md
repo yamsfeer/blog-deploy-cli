@@ -58,6 +58,7 @@ blog status --source ~/blog/repos/blog-obsidian-vault \
 | `blog draft <files...>` | 标记为草稿（可补 title/date） | 是 |
 | `blog idea <files...>` | 标记为想法（排除出候选） | 是 |
 | `blog status [--json]` | 仓库与发布状态总览 | 否 |
+| `blog images --source <vault> [--all\|<文件>]` | 统一图片格式（PNG/JPEG→WebP，GIF→MP4） | 是 |
 | `blog docs [主题]` | 打印内置说明（状态/命令/流程/排错） | 否 |
 
 发布相关选项：
@@ -168,9 +169,16 @@ blog status --source $V --deploy $D --json
 4. **重发保留首次发布时间**：`published_at` 只在第一次发布时写入，之后保持不变；`updated_at` 每次更新。
 5. **无交互**：任何命令都不读 stdin，适合 agent 直接调用。
 
+## 图片
+
+- vault 里统一：`blog images` 把 PNG/JPEG 转 WebP（宽 ≤1600、q85），GIF 转 MP4 + WebP 封面，SVG 不动；原文件删除，引用自动改写。
+- 发布时兜底：`publish` 遇到残留的 PNG/GIF，在复制件里转换，vault 不动。
+- 图片复制到 `posts/assets/<slug>/`，正文改写为 `assets/<slug>/<name>`；`build.js` 复制到 `_site/assets/`。
+- GIF 一律输出 `<video controls muted playsinline preload="metadata">`，**不自动播放**；下架时连同图片删除。
+
 ## 已知限制
 
-- **不搬运图片**。文章里有本地图片（`![](x.png)`）或 `![[x.png]]` 时，`check`/`publish` 会报 `E_LOCAL_IMAGE` / `E_WIKILINK_IMAGE` 并拒绝发布。图片支持是下一步工作。
+- **图片进公开仓库后永久存在**：git 历史删不掉，带敏感信息的截图不要发布。
 - **`posts/` 是扁平的，文件名就是 URL**（中文、空格都会出现在 URL 里）。两篇文章同名会互相覆盖，所以 `check` 把重名当阻塞问题。改名等于换 URL，没有重定向。
 - **站点模板以本仓库为准**。每次发布会用 `template/` 覆盖部署仓库的 `build.js`、`template/`、CI workflow；`site.json`、`about.md`、`template/about.html` 不会被覆盖。
 - 构建结果按 frontmatter 的 `date` 倒序排列；缺 `date` 的文章会排到最后（`check` 给警告）。

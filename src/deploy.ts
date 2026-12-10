@@ -4,6 +4,12 @@ import { spawnSync } from 'child_process';
 import { ArticleEntry, GitResult } from './types';
 import { CliError, EXIT } from './errors';
 import { step } from './ui';
+import { AssetPlan } from './images';
+import { buildNameIndex, stageContent } from './assetflow';
+
+export interface DeployResult extends GitResult {
+  assets: AssetPlan[];
+}
 
 /**
  * 执行 git 命令。用参数数组而不是拼字符串，
@@ -92,6 +98,14 @@ export function syncTemplateFiles(deployPath: string): void {
     }
   }
 
+  // 部署仓库没有 .gitignore 时补一份，避免 node_modules/_site 被当成改动
+  const giSrc = path.join(templateRoot, '.gitignore');
+  const giDest = path.join(deployPath, '.gitignore');
+  if (fs.existsSync(giSrc) && !fs.existsSync(giDest)) {
+    fs.copyFileSync(giSrc, giDest);
+    step('补充 .gitignore');
+  }
+
   // 清理旧版本遗留在根目录的模板副本
   for (const file of ['about.html', 'articles.html', 'index.html', 'post.html']) {
     const stale = path.join(deployPath, file);
@@ -141,12 +155,12 @@ function commitAndPush(deployPath: string, message: string): GitResult {
   return { commit, pushed: true, skipped: false };
 }
 
-/** 把文章复制进部署仓库并推送 */
-export function deployArticles(
+/** 把文章（含图片）复制进部署仓库并推送 */
+export async function deployArticles(
   sourceDir: string,
   deployPath: string,
   entries: ArticleEntry[],
-): GitResult {
+): Promise<DeployResult> {
   requireClean(deployPath, '部署仓库');
   step('拉取部署仓库最新代码');
   runGit(deployPath, ['pull', 'origin', 'main']);
@@ -156,14 +170,47 @@ export function deployArticles(
 
   const postsDir = path.join(deployPath, 'posts');
   fs.mkdirSync(postsDir, { recursive: true });
+  const assetsRoot = path.join(postsDir, 'assets');
+  const nameIndex = buildNameIndex(sourceDir);
+  const assets: AssetPlan[] = [];
+
   for (const entry of entries) {
     const sourcePath = path.join(sourceDir, entry.relativePath);
-    fs.copyFileSync(sourcePath, path.join(postsDir, entry.fileName));
-    step(`复制 ${entry.fileName}`);
+    const slugDir = path.join(assetsRoot, entry.slug);
+    fs.rmSync(slugDir, { recursive: true, force: true });
+
+    const content = fs.readFileSync(sourcePath, 'utf-8');
+    const staged = await stageContent({
+      content,
+      mdPath: sourcePath,
+      vaultRoot: sourceDir,
+      outDir: slugDir,
+      urlPrefix: `assets/${entry.slug}`,
+      nameIndex,
+    });
+
+    if (staged.issues.length > 0) {
+      throw new CliError(
+        'E_IMAGE_NOT_FOUND',
+        `文章 ${entry.relativePath} 有无法解析的图片引用，未推送`,
+        EXIT.PREFLIGHT,
+        staged.issues,
+      );
+    }
+
+    if (staged.assets.length === 0) {
+      fs.rmSync(slugDir, { recursive: true, force: true });
+    } else {
+      assets.push(...staged.assets);
+    }
+
+    fs.writeFileSync(path.join(postsDir, entry.fileName), staged.content);
+    step(`复制 ${entry.fileName}（图片 ${staged.assets.length} 张）`);
   }
 
   step('提交并推送部署仓库');
-  return commitAndPush(deployPath, makeCommitMessage(entries, 'publish'));
+  const result = commitAndPush(deployPath, makeCommitMessage(entries, 'publish'));
+  return { ...result, assets };
 }
 
 /** 从部署仓库删除文章并推送 */
@@ -182,6 +229,12 @@ export function removeArticles(
       runGit(deployPath, ['rm', '--quiet', `posts/${entry.fileName}`]);
       step(`删除 posts/${entry.fileName}`);
       removed.push(entry);
+    }
+    const assetsDir = path.join(deployPath, 'posts', 'assets', entry.slug);
+    if (fs.existsSync(assetsDir)) {
+      fs.rmSync(assetsDir, { recursive: true, force: true });
+      step(`删除 posts/assets/${entry.slug}`);
+      if (!removed.includes(entry)) removed.push(entry);
     }
   }
 

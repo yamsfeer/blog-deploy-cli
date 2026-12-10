@@ -8,7 +8,7 @@ import { markModifiedEntries } from '../diff';
 import { checkPublish } from '../preflight';
 import { matchByFiles } from '../select';
 import { updateFrontmatter } from '../frontmatter';
-import { deployArticles } from '../deploy';
+import { deployArticles, DeployResult } from '../deploy';
 import { commitVault } from '../vault';
 import { waitForDeploy } from '../ci';
 import { entryJson } from '../format';
@@ -145,9 +145,9 @@ export const publishCommand = new Command('publish')
       }
 
       step('部署到 blog-repo');
-      let dep: GitResult;
+      let dep: DeployResult;
       try {
-        dep = deployArticles(sourceDir, deploy, selected);
+        dep = await deployArticles(sourceDir, deploy, selected);
       } catch (err) {
         for (const [filePath, content] of originals) fs.writeFileSync(filePath, content);
         step('部署失败，已把 frontmatter 还原');
@@ -198,6 +198,13 @@ export const publishCommand = new Command('publish')
         articles: resultArticles,
         skipped: skippedJson,
         deploy: { path: deploy, commit: dep.commit, pushed: dep.pushed },
+        images: dep.assets.map((a) => ({
+          source: a.source,
+          output: a.name,
+          from: a.from,
+          bytesIn: a.bytesIn,
+          bytesOut: a.bytesOut,
+        })),
         vault: {
           path: sourceDir,
           commit: vault.commit,
@@ -213,6 +220,14 @@ export const publishCommand = new Command('publish')
       }
       text();
       text(`blog-repo：${dep.commit ?? '无改动'}${dep.pushed ? '（已推送）' : ''}`);
+      if (dep.assets.length > 0) {
+        const before = dep.assets.reduce((n, a) => n + a.bytesIn, 0);
+        const after = dep.assets.reduce((n, a) => n + a.bytesOut, 0);
+        text(`图片 ${dep.assets.length} 张：${(before / 1024).toFixed(0)}KB → ${(after / 1024).toFixed(0)}KB`);
+        for (const a of dep.assets) {
+          text(`  ${a.name}  ${(a.bytesIn / 1024).toFixed(0)}KB → ${(a.bytesOut / 1024).toFixed(0)}KB`);
+        }
+      }
       text(
         `vault：${vault.skipped ? '无改动，跳过' : `${vault.commit}（已推送）`}`,
       );

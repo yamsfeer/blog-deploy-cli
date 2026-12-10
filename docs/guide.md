@@ -74,6 +74,7 @@ blog status --source ~/blog/repos/blog-obsidian-vault \
 | `blog unpublish $P <文件...>` | 改回 draft | 删除 + commit + push | 见「软下架」 |
 | `blog draft --source <vault> <文件...>` | 标 draft（可补 title/date） | — | |
 | `blog idea --source <vault> <文件...>` | 标 idea | — | |
+| `blog images --source <vault> [--all\|<文件>]` | 转换图片、改写引用 | — | PNG/JPEG→WebP，GIF→MP4 |
 | `blog docs [主题]` | — | — | 打印本说明 |
 
 发布相关选项：
@@ -84,6 +85,29 @@ blog status --source ~/blog/repos/blog-obsidian-vault \
 | `--json` | stdout 只输出一个 JSON 对象 |
 | `--no-vault-commit` | 不自动提交/推送 vault |
 | `--wait` | 发布后等 Actions 完成并验证文章 URL |
+
+## 图片（images）
+
+Vault 里的图片统一格式，发布时只复制。
+
+| 原格式 | 处理 |
+|---|---|
+| PNG / JPEG / BMP / TIFF | → WebP（宽 ≤1600，质量 85），原文件删除 |
+| GIF | → MP4（H.264，无音频，faststart）+ WebP 封面，原 GIF 删除；正文改写成 `<video controls muted playsinline preload="metadata">`，**不自动播放** |
+| SVG | 原样保留 |
+| WebP / MP4 | 原样复制 |
+
+`blog images` 在 vault 内原地转换，并改写**所有**引用到这些图片的笔记（包括 Obsidian 双链 `![[...]]`，会转成标准 Markdown 或 `<img>`）。
+
+```bash
+blog images --source <vault> --all                 # 全库
+blog images --source <vault> "技术杂谈/x.md"        # 只处理这篇文章引用的
+blog images --source <vault> --all --dry-run       # 只看计划
+```
+
+发布时还有兜底：`blog publish` 发现文章里仍是 PNG/JPEG/GIF，会在**复制件**里转换（vault 原件不动）。所以即使忘了跑 `blog images`，线上也不会出现大图或 GIF。
+
+图片会复制到部署仓库的 `posts/assets/<slug>/`，正文路径改写为 `assets/<slug>/<name>`；`build.js` 把它们复制到 `_site/assets/`。下架时连同图片目录一起删除。
 
 ## 发布流程（publish flow）
 
@@ -143,7 +167,7 @@ blog status --source ~/blog/repos/blog-obsidian-vault \
 
 ## 已知限制（limits）
 
-- **不支持图片**：文章里有本地图片 `![](x.png)` 或 `![[x.png]]` 时，`check`/`publish` 报 `E_LOCAL_IMAGE` / `E_WIKILINK_IMAGE` 并拒绝发布。
+- **图片会进公开仓库**：发布后图片在 git 历史里永久存在，删不掉。带敏感信息的截图不要发布。
 - **`posts/` 是扁平的，文件名就是 URL**（中文、空格会被编码）。两篇文章同名会覆盖，所以重名是阻塞问题。改名等于换 URL，没有重定向。
 - **站点模板以本 CLI 的 `template/` 为准**：每次发布覆盖部署仓库的 `build.js`、`template/`、`template/css/`、`.github/workflows/deploy.yml`；`site.json`、`about.md`、`template/about.html` 不覆盖。
 - 构建按 frontmatter 的 `date` 倒序；缺 `date` 会排到最后（`check` 警告）。
@@ -157,7 +181,8 @@ blog status --source ~/blog/repos/blog-obsidian-vault \
 | `E_CONFIG_NO_DEPLOY` | 没给 `--deploy`。发布类命令必须给部署仓库路径。 |
 | `E_DEPLOY_DIRTY` | 部署仓库有未提交改动，先 `cd <部署仓库> && git status` 处理；CLI 不会替你丢弃改动。 |
 | `E_NAME_COLLISION` | 新文章与线上已有文件同名。改名后再发。 |
-| `E_LOCAL_IMAGE` / `E_WIKILINK_IMAGE` | 文章带图，当前版本不支持。去掉图或等图片方案。 |
+| `E_IMAGE_NOT_FOUND` | 文章引用的图片找不到。补图或改路径；`--dry-run` 可先看。 |
+| `E_IMAGE_CONVERT` | 图片转换失败（sharp/ffmpeg）。看 stderr 的具体错误。 |
 | `E_GIT_PUSH` | 推送失败；本地提交保留。检查网络/凭据后手动 `git push`，或按退出码 3 判断。 |
 | `E_CI_FAILED` | Actions 构建失败；`gh run view <id> --log-failed` 看日志。 |
 | 发布后 URL 404 | 先确认 Actions 跑完；再确认 `--site-url` 和文件名（URL 用文件名编码）。 |

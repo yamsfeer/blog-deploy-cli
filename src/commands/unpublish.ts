@@ -1,4 +1,5 @@
 import { Command } from 'commander';
+import * as fs from 'fs';
 import * as path from 'path';
 import dayjs from 'dayjs';
 import { resolveConfig, requireDeployPath } from '../config';
@@ -82,6 +83,13 @@ export const unpublishCommand = new Command('unpublish')
         return;
       }
 
+      // 部署失败时回滚 frontmatter，避免半截状态
+      const originals = new Map<string, string>();
+      for (const entry of matched) {
+        const filePath = path.join(sourceDir, entry.relativePath);
+        originals.set(filePath, fs.readFileSync(filePath, 'utf-8'));
+      }
+
       const now = dayjs().format('YYYY-MM-DDTHH:mm:ssZ');
       for (const entry of matched) {
         updateFrontmatter(path.join(sourceDir, entry.relativePath), {
@@ -93,7 +101,14 @@ export const unpublishCommand = new Command('unpublish')
       }
 
       step('从 blog-repo 删除');
-      const dep: GitResult = removeArticles(deploy, matched);
+      let dep: GitResult;
+      try {
+        dep = removeArticles(deploy, matched);
+      } catch (err) {
+        for (const [filePath, content] of originals) fs.writeFileSync(filePath, content);
+        step('下架失败，已把 frontmatter 还原');
+        throw err;
+      }
 
       let vault: GitResult = { commit: null, pushed: false, skipped: true };
       if (options.vaultCommit !== false) {

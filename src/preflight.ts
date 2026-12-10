@@ -2,7 +2,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { ArticleEntry } from './types';
 import { Issue, issue } from './errors';
-import { localImageRefs, wikiImageRefs } from './util';
+import { analyzeImages, buildNameIndex } from './assetflow';
 import { isClean } from './deploy';
 
 /** 部署仓库的基本可用性检查（路径存在、是 git 仓库、工作区干净） */
@@ -40,6 +40,7 @@ export function checkPublish(
   }
 
   const seenFileNames = new Map<string, string>();
+  const nameIndex = buildNameIndex(sourceDir);
 
   for (const entry of entries) {
     const fullPath = path.join(sourceDir, entry.relativePath);
@@ -71,26 +72,35 @@ export function checkPublish(
     }
 
     const content = fs.readFileSync(fullPath, 'utf-8');
+    const analysis = analyzeImages(content, fullPath, sourceDir, nameIndex);
 
-    const local = localImageRefs(content);
-    if (local.length > 0) {
+    if (analysis.unresolved.length > 0) {
+      const list = analysis.unresolved.slice(0, 3).map((u) => u.target).join(', ');
       errors.push(
         issue(
-          'E_LOCAL_IMAGE',
-          `有 ${local.length} 处本地图片引用，发布后会 404：${local.slice(0, 3).join(', ')}${
-            local.length > 3 ? ' …' : ''
-          }（当前版本还不支持搬运图片）`,
+          'E_IMAGE_NOT_FOUND',
+          `${analysis.unresolved.length} 张图片找不到：${list}${analysis.unresolved.length > 3 ? ' …' : ''}`,
           entry.relativePath,
         ),
       );
     }
 
-    const wiki = wikiImageRefs(content);
-    if (wiki.length > 0) {
-      errors.push(
+    for (const f of analysis.files) {
+      if (f.bytes > 5 * 1024 * 1024) {
+        warnings.push(
+          issue(
+            'W_IMAGE_LARGE',
+            `图片超过 5MB：${path.relative(sourceDir, f.source)}（${(f.bytes / 1024 / 1024).toFixed(1)}MB）`,
+            entry.relativePath,
+          ),
+        );
+      }
+    }
+    if (analysis.totalBytes > 15 * 1024 * 1024) {
+      warnings.push(
         issue(
-          'E_WIKILINK_IMAGE',
-          `有 ${wiki.length} 处 Obsidian 双链图片 ![[...]]，构建脚本无法渲染（当前版本不支持）`,
+          'W_ARTICLE_LARGE',
+          `这篇引用的图片合计 ${(analysis.totalBytes / 1024 / 1024).toFixed(1)}MB，读者加载会慢`,
           entry.relativePath,
         ),
       );
@@ -135,6 +145,15 @@ export function checkUnpublish(
   const warnings: Issue[] = [];
 
   errors.push(...checkDeployRepo(deployPath));
+
+  if (errors.length === 0 && !isClean(deployPath)) {
+    errors.push(
+      issue(
+        'E_DEPLOY_DIRTY',
+        `部署仓库有未提交的改动，先处理：cd ${deployPath} && git status`,
+      ),
+    );
+  }
 
   for (const entry of entries) {
     const fullPath = path.join(sourceDir, entry.relativePath);
