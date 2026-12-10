@@ -19,8 +19,8 @@ function printIssues(issues: Issue[], label: string): void {
 export const checkCommand = new Command('check')
   .summary('发布前检查（只读，不修改任何文件）')
   .description(
-    '检查指定文章是否满足发布条件：文件存在、状态是 draft、有 title、没有本地图片、\n' +
-      '  没有 ![[...]] 双链图片、文件名不与已发布文章冲突、部署仓库干净。\n' +
+    '检查指定文章是否满足发布条件：文件存在、状态可发布、有 title、图片都能解析、\n' +
+      '  跨笔记链接能落到已发布文章（或会转成纯文本）、文件名不与已发布文章冲突、部署仓库干净。\n' +
       '  有阻塞问题时退出码为 2。\n\n' +
       '  用 --all 检查全部「草稿 + 已修改」。',
   )

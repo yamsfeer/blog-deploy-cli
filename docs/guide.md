@@ -86,7 +86,6 @@ blog status --source ~/blog/repos/blog-obsidian-vault \
 | `--json` | stdout 只输出一个 JSON 对象 |
 | `--no-vault-commit` | 不自动提交/推送 vault |
 | `--wait` | 发布后等 Actions 完成并验证文章 URL |
-| `--force` | 正文没变也重发（只改了图片时用） |
 
 ## 图片（images）
 
@@ -112,6 +111,15 @@ blog images --source <vault> --all --orphans       # 连未被引用的图片文
 
 图片会复制到部署仓库的 `posts/assets/<slug>/`，正文路径改写为 `assets/<slug>/<name>`；`build.js` 把它们复制到 `_site/assets/`。下架时连同图片目录一起删除。
 
+### 只换图片也会自动重发
+
+每次发布都会在部署仓库的 `posts/.blog-manifest.json` 记录这篇文章发布时的：
+
+- **正文哈希**（不含 frontmatter）
+- **每张源图片的字节哈希**
+
+`status` / `list` / `publish` 会把当前 vault 和这份基线比较。所以只替换了图片、正文没改，也会判定为「已修改」，**不需要额外参数**。升级前发布过的文章没有基线，第一次重发后自动补上。
+
 ### 外链图归档
 
 ```bash
@@ -126,16 +134,30 @@ blog archive --source <vault> --limit 20 --json       # 试跑 20 张
 - 默认 6 并发、60 秒超时、最多重试 3 次（第 2 次起用 curl 兜底）。
 - 建议按目录分批跑并逐批提交，方便回滚。
 
+## 跨笔记链接（note links）
+
+站点是拍平的，`[[其他笔记]]` 和 `[文字](其他笔记.md)` 原样上线会变成纯文字或死链。发布时会改写（**vault 原文不动**）：
+
+| 目标 | 处理 |
+|---|---|
+| 已发布（或本批次一起发布） | `[文字](<slug>.html)` |
+| 未发布（note / idea / draft） | 纯文字，保留链接文字 |
+| 找不到 | 阻塞发布（`E_NOTE_LINK_BROKEN`），先修链接或先发目标笔记 |
+| `[[#本页小节]]` | 纯文字（站点标题没有稳定锚点） |
+
+`blog check` 会把每一处改写列成 `W_NOTE_LINK` / `W_NOTE_LINK_PLAIN` 警告。外链、图片（`![[...]]`）、页内 `#anchor` 和代码块里的 `[[...]]` 不算跨笔记链接。
+
 ## 发布流程（publish flow）
 
 ```
 读参数 → 扫描 vault → 选文章（文件参数或 --all）
   → 预检：文件存在 / 状态可发布 / 有 title / 有 date（警告）
-          / 无本地图片 / 无 [[双链图片]] / 批次不重名
+          / 图片能解析 / 跨笔记链接能处理 / 批次不重名
           / 不与已发布文章重名 / 部署仓库干净
   → 有问题：输出 issues，退出 2，不写任何文件
   → 备份原文件 → 改 frontmatter（published_at 首次写、重发保留；updated_at 每次更新）
-  → 复制到 posts/ → 同步站点模板 → commit + push
+  → 复制到 posts/、转换图片、改写图片和跨笔记链接
+  → 写发布基线 posts/.blog-manifest.json → 同步站点模板 → commit + push
   → 失败则回滚 frontmatter
   → 提交并推送 vault（只 add 本次文件）
   → --wait：等 Actions、curl 文章 URL
@@ -156,7 +178,7 @@ blog archive --source <vault> --limit 20 --json       # 试跑 20 张
 
 1. 写文章：直接写进 vault，不加 status。
 2. 用户说可以发 → `blog draft --source $V <文件>`，再 `blog publish --source $V --deploy $D <文件> --json --wait`。
-3. 改已发布文章 → 改完直接重发（`list` 会显示 `modified`）；**只换了图片、正文没变时加 `--force`**。
+3. 改已发布文章 → 改完直接重发（`list` 会显示 `modified`；只换了图片也会显示）。
 4. 下线 → `blog unpublish --source $V --deploy $D <文件> --json`。
 5. 不确定先看 → `blog status --source $V --deploy $D --json`；只想预演 → `--dry-run`。
 
@@ -180,7 +202,8 @@ blog archive --source <vault> --limit 20 --json       # 试跑 20 张
 | 3 | 已产生本地提交，但推送失败（提交保留） |
 | 4 | 部署或线上验证失败 |
 
-- 错误码（按 `error.code` / `issues[].code` 分支）：`E_CONFIG_NO_SOURCE`、`E_CONFIG_SOURCE_MISSING`、`E_CONFIG_NO_DEPLOY`、`E_USAGE`、`E_FILE_NOT_FOUND`、`E_NOT_PUBLISHABLE`、`E_NOT_PUBLISHED`、`E_NO_TITLE`（警告）、`E_LOCAL_IMAGE`、`E_WIKILINK_IMAGE`、`E_NAME_COLLISION`、`E_BATCH_DUPLICATE`、`E_DEPLOY_MISSING`、`E_DEPLOY_NOT_GIT`、`E_DEPLOY_DIRTY`、`E_GIT`、`E_GIT_PUSH`、`E_CI_FAILED`。
+- 错误码（按 `error.code` / `issues[].code` 分支）：`E_CONFIG_NO_SOURCE`、`E_CONFIG_SOURCE_MISSING`、`E_CONFIG_NO_DEPLOY`、`E_USAGE`、`E_FILE_NOT_FOUND`、`E_NOT_PUBLISHABLE`、`E_NOT_PUBLISHED`、`E_NO_TITLE`、`E_IMAGE_NOT_FOUND`、`E_IMAGE_CONVERT`、`E_NOTE_LINK_BROKEN`、`E_NAME_COLLISION`、`E_BATCH_DUPLICATE`、`E_DEPLOY_MISSING`、`E_DEPLOY_NOT_GIT`、`E_DEPLOY_DIRTY`、`E_GIT`、`E_GIT_PUSH`、`E_CI_FAILED`。
+- 警告码：`W_NO_DATE`、`W_IMAGE_LARGE`、`W_ARTICLE_LARGE`、`W_NOTE_LINK`、`W_NOTE_LINK_PLAIN`、`W_NOT_IN_DEPLOY`。
 
 ## 已知限制（limits）
 

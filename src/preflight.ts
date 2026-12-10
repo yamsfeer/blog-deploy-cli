@@ -3,7 +3,8 @@ import * as path from 'path';
 import { ArticleEntry } from './types';
 import { Issue, issue } from './errors';
 import { analyzeImages, buildNameIndex } from './assetflow';
-import { isClean } from './deploy';
+import { isClean, publishedSlugs } from './deploy';
+import { planNoteLinks } from './links';
 
 /** 部署仓库的基本可用性检查（路径存在、是 git 仓库、工作区干净） */
 export function checkDeployRepo(deployPath: string): Issue[] {
@@ -41,6 +42,14 @@ export function checkPublish(
 
   const seenFileNames = new Map<string, string>();
   const nameIndex = buildNameIndex(sourceDir);
+
+  // 线上已有的文章 + 本批次一起发布的文章，才能作为跨笔记链接的目标
+  const published = publishedSlugs(deployPath);
+  for (const entry of entries) {
+    if (entry.effectiveStatus === 'draft' || entry.effectiveStatus === 'published') {
+      published.add(entry.slug);
+    }
+  }
 
   for (const entry of entries) {
     const fullPath = path.join(sourceDir, entry.relativePath);
@@ -104,6 +113,50 @@ export function checkPublish(
           entry.relativePath,
         ),
       );
+    }
+
+    // 跨笔记链接：站点是拍平的，[[笔记]] / [文字](笔记.md) 原样上去会坏
+    const links = planNoteLinks({
+      content,
+      mdPath: fullPath,
+      vaultRoot: sourceDir,
+      publishedSlugs: published,
+      nameIndex,
+    });
+    for (const link of links) {
+      if (link.action === 'broken') {
+        errors.push(
+          issue(
+            'E_NOTE_LINK_BROKEN',
+            `跨笔记链接找不到目标：${link.raw}（改成纯文字，或先发布目标笔记）`,
+            entry.relativePath,
+          ),
+        );
+      } else if (link.action === 'published') {
+        warnings.push(
+          issue(
+            'W_NOTE_LINK',
+            `跨笔记链接 ${link.raw} 将改写成 ${link.slug}.html`,
+            entry.relativePath,
+          ),
+        );
+      } else if (link.action === 'sameNote') {
+        warnings.push(
+          issue(
+            'W_NOTE_LINK_PLAIN',
+            `页内链接 ${link.raw} 将转成纯文本「${link.label}」`,
+            entry.relativePath,
+          ),
+        );
+      } else {
+        warnings.push(
+          issue(
+            'W_NOTE_LINK_PLAIN',
+            `跨笔记链接 ${link.raw} 指向未发布笔记，将转成纯文本「${link.label}」`,
+            entry.relativePath,
+          ),
+        );
+      }
     }
 
     const dup = seenFileNames.get(entry.fileName);

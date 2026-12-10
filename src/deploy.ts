@@ -6,6 +6,11 @@ import { CliError, EXIT } from './errors';
 import { step } from './ui';
 import { AssetPlan } from './images';
 import { buildNameIndex, stageContent } from './assetflow';
+import {
+  buildArticleManifest,
+  readDeployManifest,
+  writeDeployManifest,
+} from './manifest';
 
 export interface DeployResult extends GitResult {
   assets: AssetPlan[];
@@ -33,6 +38,18 @@ export function head(dir: string): string {
 
 export function isClean(dir: string): boolean {
   return runGit(dir, ['status', '--porcelain']) === '';
+}
+
+/** 部署仓库 posts/ 里已有的文章 slug（线上可访问的文章） */
+export function publishedSlugs(deployPath: string): Set<string> {
+  const postsDir = path.join(deployPath, 'posts');
+  if (!fs.existsSync(postsDir)) return new Set();
+  return new Set(
+    fs
+      .readdirSync(postsDir, { withFileTypes: true })
+      .filter((entry) => entry.isFile() && entry.name.endsWith('.md'))
+      .map((entry) => entry.name.replace(/\.md$/, '')),
+  );
 }
 
 /** 领先远端的提交数；没有 upstream 时返回 null */
@@ -174,6 +191,11 @@ export async function deployArticles(
   const nameIndex = buildNameIndex(sourceDir);
   const assets: AssetPlan[] = [];
 
+  // 跨笔记链接要判断目标是否在线上；本批次一起发布的文章也算
+  const published = publishedSlugs(deployPath);
+  for (const entry of entries) published.add(entry.slug);
+  const manifest = readDeployManifest(deployPath);
+
   for (const entry of entries) {
     const sourcePath = path.join(sourceDir, entry.relativePath);
     const slugDir = path.join(assetsRoot, entry.slug);
@@ -187,12 +209,13 @@ export async function deployArticles(
       outDir: slugDir,
       urlPrefix: `assets/${entry.slug}`,
       nameIndex,
+      publishedSlugs: published,
     });
 
     if (staged.issues.length > 0) {
       throw new CliError(
-        'E_IMAGE_NOT_FOUND',
-        `文章 ${entry.relativePath} 有无法解析的图片引用，未推送`,
+        staged.issues[0]?.code ?? 'E_STAGE',
+        `文章 ${entry.relativePath} 有无法处理的引用，未推送`,
         EXIT.PREFLIGHT,
         staged.issues,
       );
@@ -205,8 +228,17 @@ export async function deployArticles(
     }
 
     fs.writeFileSync(path.join(postsDir, entry.fileName), staged.content);
+    manifest.articles[entry.fileName] = buildArticleManifest(
+      content,
+      sourcePath,
+      sourceDir,
+      nameIndex,
+    );
     step(`复制 ${entry.fileName}（图片 ${staged.assets.length} 张）`);
   }
+
+  // 记录本次发布时的源状态：下次 diff 靠它判断正文/图片有没有变化
+  writeDeployManifest(deployPath, manifest);
 
   step('提交并推送部署仓库');
   const result = commitAndPush(deployPath, makeCommitMessage(entries, 'publish'));
@@ -241,6 +273,10 @@ export function removeArticles(
   if (removed.length === 0) {
     return { commit: null, pushed: false, skipped: true };
   }
+
+  const manifest = readDeployManifest(deployPath);
+  for (const entry of removed) delete manifest.articles[entry.fileName];
+  writeDeployManifest(deployPath, manifest);
 
   step('提交并推送部署仓库');
   return commitAndPush(deployPath, makeCommitMessage(removed, 'unpublish'));

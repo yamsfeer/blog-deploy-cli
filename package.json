@@ -1,6 +1,6 @@
 {
   "name": "@yams/blog-deploy-cli",
-  "version": "0.6.1",
+  "version": "0.7.0",
   "description": "AI-first CLI to publish Obsidian markdown notes to a GitHub Pages blog",
   "keywords": [
     "blog",
@@ -21,6 +21,7 @@
   ],
   "scripts": {
     "build": "tsc",
+    "test": "npm run build && node --test test/*.test.js",
     "dev": "tsx src/index.ts",
     "start": "node bin/index.js"
   },

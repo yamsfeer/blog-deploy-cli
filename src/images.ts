@@ -41,7 +41,7 @@ export function maskCode(markdown: string): string {
     .replace(/`[^`\n]*`/g, (m) => ' '.repeat(m.length));
 }
 
-function decodeTarget(target: string): string {
+export function decodeTarget(target: string): string {
   try {
     return decodeURIComponent(target);
   } catch {

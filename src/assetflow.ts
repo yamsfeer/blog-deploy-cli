@@ -11,6 +11,7 @@ import {
   videoHtml,
 } from './images';
 import { Issue, issue } from './errors';
+import { planNoteLinks } from './links';
 
 export { buildNameIndex } from './images';
 
@@ -104,6 +105,8 @@ export async function stageContent(opts: {
   outDir: string;
   urlPrefix: string;
   nameIndex?: Map<string, string[]>;
+  /** 已经在线上、或本次一起发布的文章 slug；用于改写跨笔记链接 */
+  publishedSlugs?: Set<string>;
   width?: number;
   quality?: number;
   write?: boolean;
@@ -152,6 +155,30 @@ export async function stageContent(opts: {
       ? `${opts.urlPrefix}/${encodeUrlPath(plan.posterName)}`
       : '';
     replacements.push({ start: ref.start, end: ref.end, text: refText(ref, plan, url, posterUrl) });
+  }
+
+  // 跨笔记链接：vault 里是 [[笔记]] / [文字](笔记.md)，线上拍平后是 <slug>.html
+  if (opts.publishedSlugs) {
+    const relative = path.relative(opts.vaultRoot, opts.mdPath);
+    for (const link of planNoteLinks({
+      content: opts.content,
+      mdPath: opts.mdPath,
+      vaultRoot: opts.vaultRoot,
+      publishedSlugs: opts.publishedSlugs,
+      nameIndex: index,
+    })) {
+      if (link.action === 'broken') {
+        issues.push(
+          issue(
+            'E_NOTE_LINK_BROKEN',
+            `链接指向的笔记不存在：${link.target || link.raw}`,
+            relative,
+          ),
+        );
+        continue;
+      }
+      replacements.push({ start: link.start, end: link.end, text: link.replacement });
+    }
   }
 
   return {

@@ -14,7 +14,7 @@
 | 出错时已改了一半文件 | 预检全部前置，失败不落盘 |
 | 发布后 vault 永远是 dirty | 默认自动提交并推送 vault（只含本次文件），可用 `--no-vault-commit` 关闭 |
 | 重发会重置首次发布时间 | `published_at` 只在首次写入 |
-| 只能从 vault 根目录执行 | 向上查找 `.blogrc`；文件参数先按当前目录、再按 vault 根解析 |
+| 只能从 vault 根目录执行 | 路径每次显式传 `--source` / `--deploy`；文件参数先按当前目录、再按 vault 根解析 |
 | 出错后状态不明 | deploy 失败回滚 frontmatter；push 失败保留提交并明确报告 |
 
 ## 模块
@@ -22,10 +22,11 @@
 | 文件 | 职责 |
 |---|---|
 | `src/index.ts` | 命令注册、全局选项（`--source` / `--deploy` / `--json`） |
-| `src/config.ts` | 配置解析：命令行 > 向上查找 `.blogrc` > 全局 `~/.config/blog/config.json` |
+| `src/config.ts` | 解析 `--source` / `--deploy` / `--site-url`（不读配置文件） |
 | `src/scanner.ts` | 递归扫描 `.md`，跳过隐藏目录和 `node_modules` |
 | `src/frontmatter.ts` | 解析/序列化 frontmatter，正文哈希 |
-| `src/diff.ts` | 用正文 SHA256 判断已发布文章是否被改过 |
+| `src/diff.ts` | 对比发布基线判断正文/图片是否变过（无基线时退回旧逻辑） |
+| `src/manifest.ts` | `posts/.blog-manifest.json`：正文哈希 + 源图片哈希 |
 | `src/preflight.ts` | 发布/下架前的全部检查（只读） |
 | `src/select.ts` | 把命令行文件参数匹配到扫描结果（cwd 优先，vault 根兜底） |
 | `src/deploy.ts` | 部署仓库的 git 操作、模板同步、复制/删除文章 |
@@ -38,28 +39,72 @@
 | `src/util.ts` | 图片引用提取、代码块剥离 |
 | `src/commands/docs.ts` | `blog docs`：打印内置 `docs/guide.md` |
 | `src/images.ts` | 引用解析、sharp/ffmpeg 转换、视频 HTML |
-| `src/assetflow.ts` | vault 原地统一、发布时 staging、引用改写 |
+| `src/assetflow.ts` | vault 原地统一、发布时 staging、图片引用改写 |
+| `src/links.ts` | 跨笔记链接识别与改写（`[[笔记]]` / `[文字](笔记.md)`） |
 | `src/archive.ts` | 外链图下载（fetch + curl 兜底）、去重、manifest |
 
 ## `blog publish` 的完整流程
 
 ```
-1. 解析配置（.blogrc / --source / --deploy）
+1. 解析配置（--source / --deploy）
 2. 扫描 vault，标记「已发布但内容变了」
 3. 选文章：文件参数，或 --all（draft + 已修改）
 4. 预检 checkPublish()：
      文件存在 / 状态可发布 / 有 title / 有 date（警告）
-     / 无本地图片 / 无 [[双链图片]] / 批次内不重名
+     / 图片都能解析 / 跨笔记链接能处理 / 批次内不重名
      / 新文章不与部署仓库已有文件重名 / 部署仓库干净
    → 有问题：输出 issues，退出码 2，不写任何文件
 5. --dry-run 到此为止，输出计划
 6. 备份原文件内容 → 改 frontmatter（status / published_at / updated_at）
-7. 部署：检查干净 → pull → 同步模板 → 复制 md → commit → push
+7. 部署：检查干净 → pull → 同步模板 → 复制 md、转换图片、改写图片和跨笔记链接
+   → 写发布基线 posts/.blog-manifest.json → commit → push
    → 失败：还原备份，退出码 3 或 4
 8. 提交并推送 vault（只 add 本次文件），失败时保留提交并报告
 9. --wait：轮询 gh run、再 curl 文章 URL
 10. 输出结果（JSON 或人类摘要）
 ```
+
+## 发布基线与「只换图片」
+
+部署仓库里的正文和 vault 原文长得不一样（图片路径改成了 `assets/...`，跨笔记链接改成了 `.html`），
+所以不能用「源 vs 部署」直接比文本，否则永远判定「已修改」。
+
+每次发布后会把**发布时的源状态**写进 `posts/.blog-manifest.json`：
+
+```json
+{
+  "version": 1,
+  "articles": {
+    "某篇文章.md": {
+      "v": 1,
+      "body": "<正文 SHA256>",
+      "images": { "images/foo.png": "<源文件 SHA256>" }
+    }
+  }
+}
+```
+
+`status` / `list` / `publish` 比较的是「现在的源文件」和这份基线：
+
+- 正文变了 → 已修改
+- 同一路径的图片字节变了 → 已修改（不再需要 `--force`）
+- 只改 frontmatter → 不算修改
+
+升级前发布过的文章没有基线，先退回旧的「源 vs 部署（抹掉图片路径）」比较；下次发布后补上基线。
+
+## 跨笔记链接
+
+发布时会扫描 `[[其他笔记]]` 和 `[文字](其他笔记.md)`（跳过代码块、图片、外链、页内锚点）：
+
+| 目标 | 发布结果 |
+|---|---|
+| 已发布（或本批次一起发布） | `[文字](<slug>.html)` |
+| 未发布 | 纯文字（保留链接文字） |
+| 找不到 | 预检报 `E_NOTE_LINK_BROKEN`，阻塞发布 |
+| `[[#本页小节]]` | 纯文字 |
+
+改写只发生在部署仓库的复制件里，vault 原文不动。`check` 会把每一处改写报成
+`W_NOTE_LINK` / `W_NOTE_LINK_PLAIN` 警告。
 
 ## 模板同步规则
 

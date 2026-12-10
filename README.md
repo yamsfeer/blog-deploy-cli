@@ -89,10 +89,14 @@ blog status --source ~/blog/repos/blog-obsidian-vault \
 
 - **错误码**（在 JSON 的 `error.code` 或 `issues[].code`，按 code 分支，不要匹配文案）：
 
-`E_USAGE` `E_CONFIG_NO_DEPLOY` `E_FILE_NOT_FOUND` `E_NOT_PUBLISHABLE` `E_NOT_PUBLISHED`
-`E_NO_TITLE`（警告级）`E_LOCAL_IMAGE` `E_WIKILINK_IMAGE` `E_NAME_COLLISION`
-`E_BATCH_DUPLICATE` `E_DEPLOY_MISSING` `E_DEPLOY_NOT_GIT` `E_DEPLOY_DIRTY`
-`E_GIT` `E_GIT_PUSH` `E_CI_FAILED`
+`E_USAGE` `E_CONFIG_NO_SOURCE` `E_CONFIG_SOURCE_MISSING` `E_CONFIG_NO_DEPLOY`
+`E_FILE_NOT_FOUND` `E_NOT_PUBLISHABLE` `E_NOT_PUBLISHED` `E_NO_TITLE`
+`E_IMAGE_NOT_FOUND` `E_IMAGE_CONVERT` `E_NOTE_LINK_BROKEN`
+`E_NAME_COLLISION` `E_BATCH_DUPLICATE` `E_DEPLOY_MISSING` `E_DEPLOY_NOT_GIT`
+`E_DEPLOY_DIRTY` `E_GIT` `E_GIT_PUSH` `E_CI_FAILED`
+
+警告码（不阻塞，出现在 `warnings[].code`）：`W_NO_DATE` `W_IMAGE_LARGE`
+`W_ARTICLE_LARGE` `W_NOTE_LINK` `W_NOTE_LINK_PLAIN` `W_NOT_IN_DEPLOY`
 
 ### `publish --json` 示例
 
@@ -164,11 +168,13 @@ blog status --source $V --deploy $D --json
 
 ## 行为保证
 
-1. **预检先于写入**：所有检查（文件、状态、标题、图片、重名、部署仓库干净）在改任何文件之前完成。不过就以退出码 2 结束，本地和远端都不变。
+1. **预检先于写入**：所有检查（文件、状态、标题、图片、跨笔记链接、重名、部署仓库干净）在改任何文件之前完成。不过就以退出码 2 结束，本地和远端都不变。
 2. **部署失败会回滚 frontmatter**：不会留下「本地已标记已发布、线上没发」的半截状态。
 3. **vault 只提交本次涉及的文件**：`git add -- <本次文件>`，不会把 vault 里其它未提交改动卷进提交。
 4. **重发保留首次发布时间**：`published_at` 只在第一次发布时写入，之后保持不变；`updated_at` 每次更新。
-5. **无交互**：任何命令都不读 stdin，适合 agent 直接调用。
+5. **图片变更自动检测**：部署仓库的 `posts/.blog-manifest.json` 记录每篇已发布文章的正文哈希和源图片哈希；只换图片、正文没变也会判定为「已修改」，不需要 `--force`。
+6. **跨笔记链接不会静默坏掉**：`[[其他笔记]]` 和 `[文字](其他笔记.md)` 会按目标是否已发布改写成 `.html` 或纯文本；找不到目标会阻塞发布。
+7. **无交互**：任何命令都不读 stdin，适合 agent 直接调用。
 
 ## 图片
 
@@ -176,6 +182,20 @@ blog status --source $V --deploy $D --json
 - 发布时兜底：`publish` 遇到残留的 PNG/GIF，在复制件里转换，vault 不动。
 - 图片复制到 `posts/assets/<slug>/`，正文改写为 `assets/<slug>/<name>`；`build.js` 复制到 `_site/assets/`。
 - GIF 一律输出 `<video controls muted playsinline preload="metadata">`，**不自动播放**；下架时连同图片删除。
+- 发布基线：`posts/.blog-manifest.json` 记录源图片字节哈希，因此「只换图」也会被识别为已修改。
+
+## 跨笔记链接
+
+站点是拍平的，Obsidian 的双链和 `.md` 链接原样上线会坏。发布时会在**复制件**里改写（vault 原文不动）：
+
+| 目标 | 处理 |
+|---|---|
+| 已发布（或本批次一起发布） | `[文字](<slug>.html)` |
+| 未发布（note / idea / draft） | 纯文字，保留链接文字 |
+| 找不到 | 阻塞发布（`E_NOTE_LINK_BROKEN`） |
+| `[[#本页小节]]` | 纯文字 |
+
+`blog check` 会把每一处改写列成 `W_NOTE_LINK` / `W_NOTE_LINK_PLAIN` 警告；代码块、图片、外链和页内 `#anchor` 不算跨笔记链接。
 
 ## 已知限制
 
@@ -188,6 +208,7 @@ blog status --source $V --deploy $D --json
 
 ```bash
 npm run build     # tsc → bin/
+npm test          # build + node:test（config/diff/images/links/发布集成）
 npm run dev       # tsx src/index.ts
 ```
 
