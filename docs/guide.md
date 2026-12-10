@@ -85,6 +85,7 @@ blog status --source ~/blog/repos/blog-obsidian-vault \
 | `--json` | stdout 只输出一个 JSON 对象 |
 | `--no-vault-commit` | 不自动提交/推送 vault |
 | `--wait` | 发布后等 Actions 完成并验证文章 URL |
+| `--force` | 正文没变也重发（只改了图片时用） |
 
 ## 图片（images）
 
@@ -139,7 +140,7 @@ blog images --source <vault> --all --dry-run       # 只看计划
 
 1. 写文章：直接写进 vault，不加 status。
 2. 用户说可以发 → `blog draft --source $V <文件>`，再 `blog publish --source $V --deploy $D <文件> --json --wait`。
-3. 改已发布文章 → 改完直接重发（`list` 会显示 `modified`）。
+3. 改已发布文章 → 改完直接重发（`list` 会显示 `modified`）；**只换了图片、正文没变时加 `--force`**。
 4. 下线 → `blog unpublish --source $V --deploy $D <文件> --json`。
 5. 不确定先看 → `blog status --source $V --deploy $D --json`；只想预演 → `--dry-run`。
 

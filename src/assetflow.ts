@@ -278,8 +278,9 @@ export async function optimizeVault(opts: {
   const byMd = new Map<string, { start: number; end: number; text: string }[]>();
   for (const u of uses) {
     let plan = plans.get(u.source);
-    // 没转换的图片：Obsidian 双链也要转成标准写法，否则发布时还得再处理
-    if (!plan && u.ref.kind === 'wiki') {
+    // 没转换的图片：只把「本次选中的笔记」里的双链转成标准写法
+    const inScope = !targetSet || targetSet.has(u.mdPath);
+    if (!plan && u.ref.kind === 'wiki' && inScope) {
       const ext = path.extname(u.source).toLowerCase();
       plan = {
         source: u.source,

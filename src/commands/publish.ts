@@ -37,6 +37,7 @@ export const publishCommand = new Command('publish')
   .option('-a, --all', '发布全部草稿和已修改文章')
   .option('--dry-run', '只检查并输出计划，不修改任何文件')
   .option('--no-vault-commit', '不自动提交并推送 vault')
+  .option('--force', '即使正文没变也重发（用于只改了图片的情况）')
   .option('--wait', '等待 Actions 完成并验证线上 URL')
   .option('-j, --json', '输出 JSON')
   .action(async (files: string[], options, command: Command) => {
@@ -65,12 +66,16 @@ export const publishCommand = new Command('publish')
             EXIT.USAGE,
           );
         }
-        skipped = matched.filter(
-          (e) => e.effectiveStatus === 'published' && !e.isModified,
-        );
-        selected = matched.filter(
-          (e) => !(e.effectiveStatus === 'published' && !e.isModified),
-        );
+        if (options.force) {
+          selected = matched;
+        } else {
+          skipped = matched.filter(
+            (e) => e.effectiveStatus === 'published' && !e.isModified,
+          );
+          selected = matched.filter(
+            (e) => !(e.effectiveStatus === 'published' && !e.isModified),
+          );
+        }
       } else {
         throw new CliError(
           'E_USAGE',

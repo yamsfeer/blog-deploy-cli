@@ -11,7 +11,7 @@ import { statusCommand } from './commands/status';
 import { docsCommand } from './commands/docs';
 import { imagesCommand } from './commands/images';
 
-const VERSION = '0.5.0';
+const VERSION = '0.5.1';
 
 const program = new Command();
 
