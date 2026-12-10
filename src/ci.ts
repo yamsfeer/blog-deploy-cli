@@ -65,6 +65,15 @@ export function waitForDeploy(
     return { runId: null, httpStatus: null, timedOut: false };
   }
 
+  const repoCheck = spawnSync('gh', ['repo', 'view', '--json', 'name'], {
+    cwd: deployPath,
+    encoding: 'utf-8',
+  });
+  if (repoCheck.status !== 0) {
+    warn('部署仓库没有可用的 GitHub remote（gh repo view 失败），跳过等待 Actions');
+    return { runId: null, httpStatus: null, timedOut: false };
+  }
+
   step('等待 GitHub Actions 构建');
   const deadline = Date.now() + timeoutMs;
   let timedOut = false;
