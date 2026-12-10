@@ -75,6 +75,7 @@ blog status --source ~/blog/repos/blog-obsidian-vault \
 | `blog draft --source <vault> <文件...>` | 标 draft（可补 title/date） | — | |
 | `blog idea --source <vault> <文件...>` | 标 idea | — | |
 | `blog images --source <vault> [--all\|<文件>]` | 转换图片、改写引用 | — | PNG/JPEG→WebP，GIF→MP4 |
+| `blog archive --source <vault> [--only 目录]` | 下载外链图、转换、改写 | — | 归档到 images/imported/ |
 | `blog docs [主题]` | — | — | 打印本说明 |
 
 发布相关选项：
@@ -109,6 +110,20 @@ blog images --source <vault> --all --dry-run       # 只看计划
 发布时还有兜底：`blog publish` 发现文章里仍是 PNG/JPEG/GIF，会在**复制件**里转换（vault 原件不动）。所以即使忘了跑 `blog images`，线上也不会出现大图或 GIF。
 
 图片会复制到部署仓库的 `posts/assets/<slug>/`，正文路径改写为 `assets/<slug>/<name>`；`build.js` 把它们复制到 `_site/assets/`。下架时连同图片目录一起删除。
+
+### 外链图归档
+
+```bash
+blog archive --source <vault> --dry-run --json        # 只统计
+blog archive --source <vault> --only 前端 --json      # 只处理某个目录
+blog archive --source <vault> --limit 20 --json       # 试跑 20 张
+```
+
+- 下载到 `images/imported/img-<hash>.<ext>`，GIF 转 MP4 + 封面，PNG/JPEG 转 WebP，SVG 原样。
+- 按 URL 去重；记录在 `images/imported/_manifest.json`，重跑不会重复下载。
+- 下载失败（404、域名消失、防盗链）保持原链接，写入报告的 `failed`，不中断。
+- 默认 6 并发、60 秒超时、最多重试 3 次（第 2 次起用 curl 兜底）。
+- 建议按目录分批跑并逐批提交，方便回滚。
 
 ## 发布流程（publish flow）
 
@@ -184,6 +199,7 @@ blog images --source <vault> --all --dry-run       # 只看计划
 | `E_NAME_COLLISION` | 新文章与线上已有文件同名。改名后再发。 |
 | `E_IMAGE_NOT_FOUND` | 文章引用的图片找不到。补图或改路径；`--dry-run` 可先看。 |
 | `E_IMAGE_CONVERT` | 图片转换失败（sharp/ffmpeg）。看 stderr 的具体错误。 |
+| `E_ARCHIVE_FAILED` | 外链图下载失败；保持原链接，见于 `archive` 的 `failed` 列表。 |
 | `E_GIT_PUSH` | 推送失败；本地提交保留。检查网络/凭据后手动 `git push`，或按退出码 3 判断。 |
 | `E_CI_FAILED` | Actions 构建失败；`gh run view <id> --log-failed` 看日志。 |
 | 发布后 URL 404 | 先确认 Actions 跑完；再确认 `--site-url` 和文件名（URL 用文件名编码）。 |

@@ -10,8 +10,9 @@ import { ideaCommand } from './commands/idea';
 import { statusCommand } from './commands/status';
 import { docsCommand } from './commands/docs';
 import { imagesCommand } from './commands/images';
+import { archiveCommand } from './commands/archive';
 
-const VERSION = '0.5.1';
+const VERSION = '0.6.0';
 
 const program = new Command();
 
@@ -51,6 +52,7 @@ program.addCommand(ideaCommand);
 program.addCommand(statusCommand);
 program.addCommand(docsCommand);
 program.addCommand(imagesCommand);
+program.addCommand(archiveCommand);
 
 program.action(() => {
   // 没有子命令时不进入任何交互，直接给出帮助并以非 0 退出，避免 AI 卡住

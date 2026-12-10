@@ -53,8 +53,8 @@ function isRemote(target: string): boolean {
   return /^(https?:)?\/\//i.test(target) || /^data:/i.test(target) || target.startsWith('#');
 }
 
-/** 找出所有本地图片/视频引用（跳过外链、data:、锚点） */
-export function collectRefs(content: string): ImageRef[] {
+/** 找出图片/视频引用。默认跳过外链；includeRemote=true 时保留 http(s) 引用（归档用） */
+export function collectRefs(content: string, opts: { includeRemote?: boolean } = {}): ImageRef[] {
   const masked = maskCode(content);
   const refs: ImageRef[] = [];
 
@@ -62,7 +62,7 @@ export function collectRefs(content: string): ImageRef[] {
   let m: RegExpExecArray | null;
   while ((m = mdRe.exec(masked)) !== null) {
     const target = m[2].trim();
-    if (isRemote(target)) continue;
+    if (isRemote(target) && !opts.includeRemote) continue;
     refs.push({ kind: 'md', target, start: m.index, end: m.index + m[0].length, alt: m[1] });
   }
 

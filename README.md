@@ -59,6 +59,7 @@ blog status --source ~/blog/repos/blog-obsidian-vault \
 | `blog idea <files...>` | 标记为想法（排除出候选） | 是 |
 | `blog status [--json]` | 仓库与发布状态总览 | 否 |
 | `blog images --source <vault> [--all\|<文件>]` | 统一图片格式（PNG/JPEG→WebP，GIF→MP4） | 是 |
+| `blog archive --source <vault> [--only 目录]` | 把外链图片下载回 vault 并改写引用 | 是 |
 | `blog docs [主题]` | 打印内置说明（状态/命令/流程/排错） | 否 |
 
 发布相关选项：

@@ -37,6 +37,9 @@
 | `src/errors.ts` | `CliError`、错误码、退出码常量 |
 | `src/util.ts` | 图片引用提取、代码块剥离 |
 | `src/commands/docs.ts` | `blog docs`：打印内置 `docs/guide.md` |
+| `src/images.ts` | 引用解析、sharp/ffmpeg 转换、视频 HTML |
+| `src/assetflow.ts` | vault 原地统一、发布时 staging、引用改写 |
+| `src/archive.ts` | 外链图下载（fetch + curl 兜底）、去重、manifest |
 
 ## `blog publish` 的完整流程
 
