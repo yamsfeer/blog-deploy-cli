@@ -78,6 +78,7 @@
     "某篇文章.md": {
       "v": 1,
       "body": "<正文 SHA256>",
+      "meta": "<frontmatter SHA256，排除 status/published_at/updated_at>",
       "images": { "images/foo.png": "<源文件 SHA256>" }
     }
   }
@@ -87,8 +88,9 @@
 `status` / `list` / `publish` 比较的是「现在的源文件」和这份基线：
 
 - 正文变了 → 已修改
+- 标题、日期、标签等 frontmatter 变了 → 已修改
 - 同一路径的图片字节变了 → 已修改（不再需要 `--force`）
-- 只改 frontmatter → 不算修改
+- 只有 `status` / `published_at` / `updated_at` 变化 → 不算修改（发布流程自己维护）
 
 升级前发布过的文章没有基线，先退回旧的「源 vs 部署（抹掉图片路径）」比较；下次发布后补上基线。
 

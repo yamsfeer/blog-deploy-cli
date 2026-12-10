@@ -7,6 +7,7 @@ import {
   bodyHashOf,
   getArticleManifest,
   imageFingerprints,
+  metaHashOf,
   sameFingerprints,
 } from './manifest';
 import { ArticleEntry } from './types';
@@ -53,6 +54,8 @@ export function isModified(
   }
 
   if (bodyHashOf(content) !== stored.body) return true;
+  // 旧基线没有 meta 字段：跳过这一项，等下次发布补上
+  if (stored.meta && metaHashOf(content) !== stored.meta) return true;
 
   const { images, unresolved } = imageFingerprints(content, sourcePath, sourceDir, nameIndex);
   // 引用的图片解析不到：无法证明是最新，交给 check 报错

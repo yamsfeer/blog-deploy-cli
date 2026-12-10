@@ -116,9 +116,10 @@ blog images --source <vault> --all --orphans       # 连未被引用的图片文
 每次发布都会在部署仓库的 `posts/.blog-manifest.json` 记录这篇文章发布时的：
 
 - **正文哈希**（不含 frontmatter）
+- **frontmatter 哈希**（标题/日期/标签等；排除发布流程维护的 `status` / `published_at` / `updated_at`）
 - **每张源图片的字节哈希**
 
-`status` / `list` / `publish` 会把当前 vault 和这份基线比较。所以只替换了图片、正文没改，也会判定为「已修改」，**不需要额外参数**。升级前发布过的文章没有基线，第一次重发后自动补上。
+`status` / `list` / `publish` 会把当前 vault 和这份基线比较。所以只替换了图片、或者只改了标题，也会判定为「已修改」，**不需要额外参数**。升级前发布过的文章没有基线，第一次重发后自动补上。
 
 ### 外链图归档
 

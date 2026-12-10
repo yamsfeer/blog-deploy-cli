@@ -172,7 +172,7 @@ blog status --source $V --deploy $D --json
 2. **部署失败会回滚 frontmatter**：不会留下「本地已标记已发布、线上没发」的半截状态。
 3. **vault 只提交本次涉及的文件**：`git add -- <本次文件>`，不会把 vault 里其它未提交改动卷进提交。
 4. **重发保留首次发布时间**：`published_at` 只在第一次发布时写入，之后保持不变；`updated_at` 每次更新。
-5. **图片变更自动检测**：部署仓库的 `posts/.blog-manifest.json` 记录每篇已发布文章的正文哈希和源图片哈希；只换图片、正文没变也会判定为「已修改」，不需要 `--force`。
+5. **内容变更自动检测**：部署仓库的 `posts/.blog-manifest.json` 记录每篇已发布文章的正文、frontmatter（标题/日期/标签）和源图片哈希；只换图片、只改标题也会判定为「已修改」，不需要 `--force`。
 6. **跨笔记链接不会静默坏掉**：`[[其他笔记]]` 和 `[文字](其他笔记.md)` 会按目标是否已发布改写成 `.html` 或纯文本；找不到目标会阻塞发布。
 7. **无交互**：任何命令都不读 stdin，适合 agent 直接调用。
 
@@ -182,7 +182,7 @@ blog status --source $V --deploy $D --json
 - 发布时兜底：`publish` 遇到残留的 PNG/GIF，在复制件里转换，vault 不动。
 - 图片复制到 `posts/assets/<slug>/`，正文改写为 `assets/<slug>/<name>`；`build.js` 复制到 `_site/assets/`。
 - GIF 一律输出 `<video controls muted playsinline preload="metadata">`，**不自动播放**；下架时连同图片删除。
-- 发布基线：`posts/.blog-manifest.json` 记录源图片字节哈希，因此「只换图」也会被识别为已修改。
+- 发布基线：`posts/.blog-manifest.json` 记录正文、frontmatter 和源图片字节哈希，因此「只换图」「只改标题」都会触发重发。
 
 ## 跨笔记链接
 

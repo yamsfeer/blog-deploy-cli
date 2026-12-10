@@ -25,6 +25,12 @@ export interface ArticleManifest {
   v: number;
   /** 源笔记正文（不含 frontmatter）的 SHA256 */
   body: string;
+  /**
+   * 源笔记 frontmatter 的稳定哈希（排除发布流程自己维护的
+   * status / published_at / updated_at）。标题、日期、标签变了也能判出来。
+   * 旧基线没有这个字段，diff 时跳过这一项。
+   */
+  meta?: string;
   /** 源图片（相对 vault，/ 分隔）→ 源文件字节 SHA256 */
   images: Record<string, string>;
 }
@@ -41,6 +47,17 @@ export function sha256(data: string | Buffer): string {
 /** 正文哈希：用 gray-matter 去掉 frontmatter 后再算 */
 export function bodyHashOf(content: string): string {
   return sha256(parseFrontmatter(content).body);
+}
+
+/** 与发布状态无关的 frontmatter 哈希；键排序，避免 YAML 书写顺序影响 */
+export function metaHashOf(content: string): string {
+  const { data } = parseFrontmatter(content);
+  const stable: Record<string, unknown> = {};
+  for (const key of Object.keys(data).sort()) {
+    if (key === 'status' || key === 'published_at' || key === 'updated_at') continue;
+    stable[key] = data[key];
+  }
+  return sha256(JSON.stringify(stable));
 }
 
 /** 统一成 / 分隔的相对路径，作为 manifest 的 key */
@@ -85,7 +102,12 @@ export function buildArticleManifest(
   nameIndex?: Map<string, string[]>,
 ): ArticleManifest {
   const { images } = imageFingerprints(content, mdPath, sourceDir, nameIndex);
-  return { v: MANIFEST_VERSION, body: bodyHashOf(content), images };
+  return {
+    v: MANIFEST_VERSION,
+    body: bodyHashOf(content),
+    meta: metaHashOf(content),
+    images,
+  };
 }
 
 export function sameFingerprints(
@@ -141,7 +163,12 @@ export function writeDeployManifest(deployPath: string, manifest: DeployManifest
     for (const key of Object.keys(article.images ?? {}).sort()) {
       images[key] = article.images[key];
     }
-    articles[fileName] = { v: article.v ?? MANIFEST_VERSION, body: article.body, images };
+    articles[fileName] = {
+      v: article.v ?? MANIFEST_VERSION,
+      body: article.body,
+      ...(article.meta ? { meta: article.meta } : {}),
+      images,
+    };
   }
 
   const target = manifestPath(deployPath);

@@ -4,7 +4,7 @@ const fs = require('fs');
 const path = require('path');
 
 const { isModified } = require('../bin/diff');
-const { bodyHashOf, sha256 } = require('../bin/manifest');
+const { bodyHashOf, metaHashOf, sha256 } = require('../bin/manifest');
 const { tmpDir, write, copyFixture, cleanup } = require('./helpers');
 
 const SOURCE = [
@@ -50,6 +50,7 @@ function setup({ withManifest = true } = {}) {
             'note.md': {
               v: 1,
               body: bodyHashOf(SOURCE),
+              meta: metaHashOf(SOURCE),
               images: { 'red.png': sha256(fs.readFileSync(image)) },
             },
           },
@@ -72,10 +73,23 @@ test('isModified: 有基线且正文/图片都没变 → 未修改', () => {
   }
 });
 
-test('isModified: 只改 frontmatter → 未修改', () => {
+test('isModified: 只改 title → 已修改（站点会显示新标题）', () => {
   const { root, vault, deploy, source } = setup();
   try {
     write(source, SOURCE.replace('title: Note', 'title: New Title'));
+    assert.equal(isModified(source, deploy, 'note.md', vault), true);
+  } finally {
+    cleanup(root);
+  }
+});
+
+test('isModified: 只改发布流程维护的 status/updated_at → 未修改', () => {
+  const { root, vault, deploy, source } = setup();
+  try {
+    write(
+      source,
+      SOURCE.replace('---\n', '---\nstatus: published\nupdated_at: 2026-12-12T00:00:00+08:00\n'),
+    );
     assert.equal(isModified(source, deploy, 'note.md', vault), false);
   } finally {
     cleanup(root);
@@ -138,7 +152,9 @@ test('isModified: 引用图片解析不到 → 已修改（不能证明是最新
       path.join(deploy, 'posts', '.blog-manifest.json'),
       JSON.stringify({
         version: 1,
-        articles: { 'note.md': { v: 1, body: bodyHashOf(broken), images: {} } },
+        articles: {
+          'note.md': { v: 1, body: bodyHashOf(broken), meta: metaHashOf(broken), images: {} },
+        },
       }),
     );
     assert.equal(isModified(source, deploy, 'note.md', vault), true);
