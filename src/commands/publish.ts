@@ -166,10 +166,14 @@ export const publishCommand = new Command('publish')
           .slice(0, 3)
           .join(', ');
         const more = selected.length > 3 ? ` 等 ${selected.length} 篇` : '';
+        // 连同文章引用的图片一起提交，否则图片会留在 vault 的未跟踪区
+        const assetPaths = dep.assets
+          .map((a) => path.relative(sourceDir, a.source))
+          .filter((p) => p && !p.startsWith('..'));
         try {
           vault = commitVault(
             sourceDir,
-            selected.map((e) => e.relativePath),
+            [...selected.map((e) => e.relativePath), ...assetPaths],
             `note: 发布 ${selected.length} 篇文章 — ${titles}${more}`,
           );
         } catch (err: any) {
