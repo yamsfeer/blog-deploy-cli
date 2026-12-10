@@ -26,6 +26,7 @@ export const imagesCommand = new Command('images')
   )
   .argument('[files...]', '只处理这些笔记引用的图片')
   .option('-a, --all', '处理全库笔记引用的图片')
+  .option('--orphans', '连同没有被引用的图片文件一起转换（配合 --all）')
   .option('--dry-run', '只报告，不修改任何文件')
   .option('-j, --json', '输出 JSON')
   .action(async (files: string[], options, command: Command) => {
@@ -51,6 +52,7 @@ export const imagesCommand = new Command('images')
       const report = await optimizeVault({
         vaultRoot: sourceDir,
         files: targets,
+        orphans: Boolean(options.orphans),
         dryRun,
       });
 

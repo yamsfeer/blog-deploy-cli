@@ -105,6 +105,7 @@ Vault 里的图片统一格式，发布时只复制。
 blog images --source <vault> --all                 # 全库
 blog images --source <vault> "技术杂谈/x.md"        # 只处理这篇文章引用的
 blog images --source <vault> --all --dry-run       # 只看计划
+blog images --source <vault> --all --orphans       # 连未被引用的图片文件一起转
 ```
 
 发布时还有兜底：`blog publish` 发现文章里仍是 PNG/JPEG/GIF，会在**复制件**里转换（vault 原件不动）。所以即使忘了跑 `blog images`，线上也不会出现大图或 GIF。

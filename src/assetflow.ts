@@ -190,6 +190,30 @@ export function findMarkdownFiles(root: string): string[] {
   return out;
 }
 
+/** 找出 vault 里所有图片文件（跳过隐藏目录 / node_modules） */
+export function findImageFiles(root: string): string[] {
+  const exts = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg', '.mp4', '.webm', '.bmp', '.tif', '.tiff']);
+  const out: string[] = [];
+  const walk = (dir: string) => {
+    let items: fs.Dirent[];
+    try {
+      items = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const item of items) {
+      if (item.isDirectory()) {
+        if (item.name.startsWith('.') || item.name === 'node_modules') continue;
+        walk(path.join(dir, item.name));
+      } else if (exts.has(path.extname(item.name).toLowerCase())) {
+        out.push(path.join(dir, item.name));
+      }
+    }
+  };
+  walk(root);
+  return out;
+}
+
 export interface OptimizeReport {
   converted: AssetPlan[];
   rewrittenFiles: string[];
@@ -204,6 +228,8 @@ export interface OptimizeReport {
 export async function optimizeVault(opts: {
   vaultRoot: string;
   files?: string[];
+  /** 连没有被任何笔记引用的图片文件也一起转换 */
+  orphans?: boolean;
   dryRun?: boolean;
   width?: number;
   quality?: number;
@@ -235,6 +261,11 @@ export async function optimizeVault(opts: {
   for (const u of uses) {
     if (targetSet && !targetSet.has(u.mdPath)) continue;
     if (needsConvert(u.source)) wanted.add(u.source);
+  }
+  if (opts.orphans) {
+    for (const f of findImageFiles(opts.vaultRoot)) {
+      if (needsConvert(f)) wanted.add(f);
+    }
   }
 
   const plans = new Map<string, AssetPlan>();
